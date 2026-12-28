@@ -1,0 +1,200 @@
+diff --git a/src/cryptonote_config.h b/src/cryptonote_config.h
+index 71680e4d1..86bf465f0 100644
+--- a/src/cryptonote_config.h
++++ b/src/cryptonote_config.h
+@@ -106,6 +106,7 @@ static_assert(CURRENCY_PROTOCOL_MAX_OBJECT_REQUEST_COUNT >= BLOCKS_SYNCHRONIZING
+ 
+ 
+ #define CRYPTONOTE_DANDELIONPP_STEMS              2 // number of outgoing stem connections per epoch
++#define CRYPTONOTE_DANDELIONPP_OWN_STEMS      3    // peers to remember for txs that start at this node
+ #define CRYPTONOTE_DANDELIONPP_FLUFF_PROBABILITY 20 // out of 100
+ #define CRYPTONOTE_DANDELIONPP_MIN_EPOCH         10 // minutes
+ #define CRYPTONOTE_DANDELIONPP_EPOCH_RANGE       30 // seconds
+diff --git a/src/cryptonote_protocol/levin_notify.cpp b/src/cryptonote_protocol/levin_notify.cpp
+index 25b4b0236..3ffbf8716 100644
+--- a/src/cryptonote_protocol/levin_notify.cpp
++++ b/src/cryptonote_protocol/levin_notify.cpp
+@@ -273,6 +273,7 @@ namespace levin
+           flush_txs(io_service),
+           strand(io_service),
+           map(),
++          own_stems(),
+           channels(),
+           connection_count(0),
+           flush_callbacks(0),
+@@ -298,6 +299,7 @@ namespace levin
+       };
+       boost::unordered_map<boost::uuids::uuid, context_t> contexts;
+       net::dandelionpp::connection_map map;//!< Tracks outgoing uuid's for noise channels or Dandelion++ stems
++      std::vector<epee::net_utils::network_address> own_stems; //!< Peers that got this node's own txs, oldest first. Kept across epochs, only used in strand
+       std::deque<noise_channel> channels;  //!< Never touch after init; only update elements on `noise_channel.strand`
+       std::atomic<std::size_t> connection_count; //!< Only update in strand, can be read at any time
+       std::uint32_t flush_callbacks;             //!< Number of active fluff flush callbacks queued
+@@ -570,6 +572,46 @@ namespace levin
+       }
+     };
+ 
++    /*! Selects the peer for txs that start at this node. A new random peer
++        every epoch would sooner or later be a spy. So the same peer is used as
++        long as it is connected, and again if it comes back. Another peer is
++        only chosen if no earlier one is available.
++
++        \pre Called in `zone.strand`.
++        \return Outgoing connection, or nil if there is none. */
++    boost::uuids::uuid get_own_stem(detail::zone& zone, const i_core_events* core)
++    {
++      assert(zone.strand.running_in_this_thread());
++
++      const uint64_t height = get_blockchain_height(*zone.p2p, core);
++      std::vector<std::pair<epee::net_utils::network_address, boost::uuids::uuid>> outs;
++      outs.reserve(connection_id_reserve_size);
++      zone.p2p->foreach_connection([&outs, height] (detail::p2p_context& context) {
++        // same height rule as `get_out_connections`
++        if (!context.m_is_income && (context.m_remote_blockchain_height + 2) >= height)
++          outs.emplace_back(context.m_remote_address, context.m_connection_id);
++        return true;
++      });
++
++      for (const auto& address : zone.own_stems)
++      {
++        for (const auto& out : outs)
++        {
++          if (out.first == address)
++            return out.second;
++        }
++      }
++
++      if (outs.empty())
++        return boost::uuids::nil_uuid();
++
++      const auto& chosen = outs[crypto::rand_idx(outs.size())];
++      if (CRYPTONOTE_DANDELIONPP_OWN_STEMS <= zone.own_stems.size())
++        zone.own_stems.pop_back(); // keep the oldest, they are the most likely to be long-lived
++      zone.own_stems.push_back(chosen.first);
++      return chosen.second;
++    }
++
+     //! Checks fluff status for this node, and then does stem or fluff for txes
+     struct dandelionpp_notify
+     {
+@@ -591,7 +633,7 @@ namespace levin
+           core_->on_transactions_relayed(epee::to_span(txs_), relay_method::stem);
+           for (int tries = 2; 0 < tries; tries--)
+           {
+-            const boost::uuids::uuid destination = zone_->map.get_stem(source_);
++            const boost::uuids::uuid destination = source_.is_nil() ? get_own_stem(*zone_, core_) : zone_->map.get_stem(source_);
+             if (!destination.is_nil() && make_payload_send_txs(*zone_->p2p, std::vector<blobdata>{txs_}, destination, zone_->pad_txs, false))
+             {
+               /* Source is intentionally omitted in debug log for privacy - a
+diff --git a/tests/unit_tests/levin.cpp b/tests/unit_tests/levin.cpp
+index b2acaa76d..cc07b5520 100644
+--- a/tests/unit_tests/levin.cpp
++++ b/tests/unit_tests/levin.cpp
+@@ -191,13 +191,13 @@ namespace
+         }
+ 
+     public:
+-        test_connection(boost::asio::io_context& io_service, cryptonote::levin::connections& connections, boost::uuids::random_generator& random_generator, const bool is_incoming)
++        test_connection(boost::asio::io_context& io_service, cryptonote::levin::connections& connections, boost::uuids::random_generator& random_generator, const bool is_incoming, epee::net_utils::network_address address = {})
+           : epee::net_utils::service_endpoint<epee::levin::async_protocol_handler<cryptonote::levin::detail::p2p_context>>(connections),
+             io_service_(io_service),
+             send_queue_()
+         {
+             using base_type = epee::net_utils::connection_context_base;
+-            static_cast<base_type&>(context) = base_type{random_generator(), {}, is_incoming, false};
++            static_cast<base_type&>(context) = base_type{random_generator(), std::move(address), is_incoming, false};
+             context.m_state = cryptonote::cryptonote_connection_context::state_normal;
+         }
+ 
+@@ -369,14 +369,21 @@ namespace
+ 
+         cryptonote::levin::connections& get_connections() noexcept { return *connections_; }
+ 
+-        void add_connection(const bool is_incoming)
++        void add_connection(const bool is_incoming, epee::net_utils::network_address address = {})
+         {
+-            contexts_.emplace_back(std::make_shared<test_connection>(io_service_, *connections_, random_generator_, is_incoming));
++            contexts_.emplace_back(std::make_shared<test_connection>(io_service_, *connections_, random_generator_, is_incoming, std::move(address)));
+             connections_->after_init_connection(contexts_.back());
+             EXPECT_TRUE(connection_ids_.emplace(contexts_.back()->get_id()).second);
+             EXPECT_EQ(connection_ids_.size(), connections_->get_connections_count());
+         }
+ 
++        void remove_connection(const std::size_t index)
++        {
++            connection_ids_.erase(contexts_.at(index)->get_id());
++            contexts_.erase(contexts_.begin() + index);
++            EXPECT_EQ(connection_ids_.size(), connections_->get_connections_count());
++        }
++
+         std::shared_ptr<cryptonote::levin::notify> make_notifier(const std::size_t noise_size, bool is_public, bool pad_txs)
+         {
+             epee::byte_slice noise = nullptr;
+@@ -2177,6 +2184,67 @@ TEST_F(levin_notify, stem_mappings)
+     EXPECT_EQ(CRYPTONOTE_DANDELIONPP_STEMS, used.size());
+ }
+ 
++TEST_F(levin_notify, own_stem_is_kept)
++{
++    std::shared_ptr<cryptonote::levin::notify> notifier_ptr = make_notifier(0, true, false);
++    auto &notifier = *notifier_ptr;
++
++    const auto address = [](const unsigned i) { return epee::net_utils::network_address{epee::net_utils::ipv4_network_address{i + 1, 18080}}; };
++    for (unsigned i = 0; i < 12; ++i)
++        add_connection(false, address(i));
++    add_connection(true, address(50));
++    io_service_.poll();
++
++    const std::vector<cryptonote::blobdata> txs{cryptonote::blobdata(100, 'e')};
++    // returns the index of the only connection that got the tx
++    const auto send = [&]
++    {
++        EXPECT_TRUE(notifier.send_txs(txs, mock_tx_hashes(1), boost::uuids::nil_uuid(), cryptonote::relay_method::local));
++        io_service_.restart();
++        EXPECT_LT(0u, io_service_.poll());
++        EXPECT_EQ(txs, events_.take_relayed(cryptonote::relay_method::stem));
++        std::size_t used = contexts_.size();
++        for (std::size_t i = 0; i < contexts_.size(); ++i)
++        {
++            if (contexts_[i]->process_send_queue())
++            {
++                EXPECT_EQ(contexts_.size(), used);
++                used = i;
++            }
++        }
++        EXPECT_FALSE(receiver_.get_notification<cryptonote::NOTIFY_NEW_TRANSACTIONS>().second.dandelionpp_fluff);
++        return used;
++    };
++    const auto new_epoch = [&]
++    {
++        notifier.run_epoch();
++        io_service_.restart();
++        io_service_.poll();
++    };
++
++    const std::size_t first = send();
++    ASSERT_GT(12u, first);
++    for (unsigned i = 0; i < 30; ++i)
++    {
++        new_epoch();
++        ASSERT_EQ(first, send());
++    }
++
++    // the peer goes away, so another one is used and then kept
++    remove_connection(first);
++    const std::size_t second = send();
++    ASSERT_GT(11u, second);
++    for (unsigned i = 0; i < 30; ++i)
++    {
++        new_epoch();
++        ASSERT_EQ(second, send());
++    }
++
++    // the first one is back
++    add_connection(false, address(first));
++    EXPECT_EQ(contexts_.size() - 1, send());
++}
++
+ TEST_F(levin_notify, fluff_multiple)
+ {
+     static constexpr const unsigned test_connections_count = (CRYPTONOTE_DANDELIONPP_STEMS + 1) * 2;

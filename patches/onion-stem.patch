@@ -1,0 +1,2140 @@
+diff --git a/src/cryptonote_basic/connection_context.h b/src/cryptonote_basic/connection_context.h
+index d5885f0b1..a207c00fc 100644
+--- a/src/cryptonote_basic/connection_context.h
++++ b/src/cryptonote_basic/connection_context.h
+@@ -58,6 +58,11 @@ namespace cryptonote
+       return 4096;
+     case nodetool::COMMAND_REQUEST_SUPPORT_FLAGS::ID:
+       return 4096;
++    case nodetool::COMMAND_ONION_KEY::ID:
++    case nodetool::COMMAND_ONION_RECEIPT::ID:
++      return 4096;
++    case nodetool::COMMAND_ONION_PACKET::ID:
++      return 20 * 1024;
+     case cryptonote::NOTIFY_NEW_BLOCK::ID:
+       return 1024 * 1024 * 128; // 128 MB (max packet is a bit less than 100 MB though)
+     case cryptonote::NOTIFY_NEW_TRANSACTIONS::ID:
+diff --git a/src/cryptonote_config.h b/src/cryptonote_config.h
+index 71680e4d1..86bf465f0 100644
+--- a/src/cryptonote_config.h
++++ b/src/cryptonote_config.h
+@@ -106,6 +106,7 @@ static_assert(CURRENCY_PROTOCOL_MAX_OBJECT_REQUEST_COUNT >= BLOCKS_SYNCHRONIZING
+ 
+ 
+ #define CRYPTONOTE_DANDELIONPP_STEMS              2 // number of outgoing stem connections per epoch
++#define CRYPTONOTE_DANDELIONPP_OWN_STEMS      3    // peers to remember for txs that start at this node
+ #define CRYPTONOTE_DANDELIONPP_FLUFF_PROBABILITY 20 // out of 100
+ #define CRYPTONOTE_DANDELIONPP_MIN_EPOCH         10 // minutes
+ #define CRYPTONOTE_DANDELIONPP_EPOCH_RANGE       30 // seconds
+diff --git a/src/cryptonote_protocol/cryptonote_protocol_handler.h b/src/cryptonote_protocol/cryptonote_protocol_handler.h
+index 8a9bcec9b..f6e195b1a 100644
+--- a/src/cryptonote_protocol/cryptonote_protocol_handler.h
++++ b/src/cryptonote_protocol/cryptonote_protocol_handler.h
+@@ -156,6 +156,14 @@ namespace cryptonote
+ 		
+     //----------------- i_bc_protocol_layout ---------------------------------------
+     virtual bool relay_block(NOTIFY_NEW_FLUFFY_BLOCK::request& arg, cryptonote_connection_context& exclude_context);
++  public:
++    //! A tx that this node received as the last relay of an onion route. Continues as a Dandelion++ stem.
++    void on_onion_tx(const blobdata& tx_blob);
++    //! \return True if there is no reason to send the tx again: it is public, mined, or was removed.
++    bool is_tx_done(const crypto::hash& id) const;
++    //! Own txs that went into an onion route. They stay hidden from peers and from restricted RPC.
++    void on_onion_sent(const blobdata& tx_blob);
++  private:
+     virtual bool relay_transactions(NOTIFY_NEW_TRANSACTIONS::request& arg, std::vector<crypto::hash> &&tx_hashes, const boost::uuids::uuid& source, epee::net_utils::zone zone, relay_method tx_relay);
+     //----------------------------------------------------------------------------------
+     //bool get_payload_sync_data(HANDSHAKE_DATA::request& hshd, cryptonote_connection_context& context);
+diff --git a/src/cryptonote_protocol/cryptonote_protocol_handler.inl b/src/cryptonote_protocol/cryptonote_protocol_handler.inl
+index 1892df178..d6b8f2451 100644
+--- a/src/cryptonote_protocol/cryptonote_protocol_handler.inl
++++ b/src/cryptonote_protocol/cryptonote_protocol_handler.inl
+@@ -3148,6 +3148,46 @@ page_done:
+   }
+   //------------------------------------------------------------------------------------------------------------------------
+   template<class t_core>
++  void t_cryptonote_protocol_handler<t_core>::on_onion_tx(const blobdata& tx_blob)
++  {
++    cryptonote::transaction tx;
++    crypto::hash tx_hash;
++    tx_verification_context tvc{};
++    // Whoever passed on the packet could not see the tx, so nobody is punished for a bad one.
++    if (!is_synchronized() || !cryptonote::parse_and_validate_tx_from_blob(tx_blob, tx, tx_hash, true) ||
++        !m_core.handle_incoming_tx(tx_blob, tx, tx_hash, tvc, relay_method::stem, true))
++    {
++      MDEBUG("Ignoring a tx from an onion packet");
++      return;
++    }
++
++    const bool fluff = tvc.m_relay == relay_method::fluff || tvc.m_relay == relay_method::block;
++    if (!fluff && tvc.m_relay != relay_method::stem && tvc.m_relay != relay_method::local)
++      return;
++
++    // Not nil, because that would mark it as this node's own tx.
++    boost::uuids::uuid source;
++    std::fill(source.begin(), source.end(), 0xff);
++    NOTIFY_NEW_TRANSACTIONS::request arg{};
++    arg.dandelionpp_fluff = fluff;
++    arg.txs.push_back(tx_blob);
++    relay_transactions(arg, {tx_hash}, source, epee::net_utils::zone::public_, fluff ? relay_method::fluff : relay_method::stem);
++  }
++  //------------------------------------------------------------------------------------------------------------------------
++  template<class t_core>
++  bool t_cryptonote_protocol_handler<t_core>::is_tx_done(const crypto::hash& id) const
++  {
++    return m_core.pool_has_tx(id, relay_category::broadcasted) || !m_core.pool_has_tx(id, relay_category::all);
++  }
++  //------------------------------------------------------------------------------------------------------------------------
++  template<class t_core>
++  void t_cryptonote_protocol_handler<t_core>::on_onion_sent(const blobdata& tx_blob)
++  {
++    i_core_events& core = m_core;
++    core.on_transactions_relayed(epee::to_span(std::vector<blobdata>{tx_blob}), relay_method::local);
++  }
++  //------------------------------------------------------------------------------------------------------------------------
++  template<class t_core>
+   bool t_cryptonote_protocol_handler<t_core>::relay_transactions(NOTIFY_NEW_TRANSACTIONS::request& arg, std::vector<crypto::hash> &&tx_hashes, const boost::uuids::uuid& source, epee::net_utils::zone zone, relay_method tx_relay)
+   {
+     /* Push all outgoing transactions to this function. The behavior needs to
+diff --git a/src/cryptonote_protocol/levin_notify.cpp b/src/cryptonote_protocol/levin_notify.cpp
+index 25b4b0236..655307a58 100644
+--- a/src/cryptonote_protocol/levin_notify.cpp
++++ b/src/cryptonote_protocol/levin_notify.cpp
+@@ -273,6 +273,7 @@ namespace levin
+           flush_txs(io_service),
+           strand(io_service),
+           map(),
++          own_stems(),
+           channels(),
+           connection_count(0),
+           flush_callbacks(0),
+@@ -298,6 +299,7 @@ namespace levin
+       };
+       boost::unordered_map<boost::uuids::uuid, context_t> contexts;
+       net::dandelionpp::connection_map map;//!< Tracks outgoing uuid's for noise channels or Dandelion++ stems
++      std::vector<epee::net_utils::network_address> own_stems; //!< Peers that got this node's own txs, oldest first. Kept across epochs, only used in strand
+       std::deque<noise_channel> channels;  //!< Never touch after init; only update elements on `noise_channel.strand`
+       std::atomic<std::size_t> connection_count; //!< Only update in strand, can be read at any time
+       std::uint32_t flush_callbacks;             //!< Number of active fluff flush callbacks queued
+@@ -570,6 +572,46 @@ namespace levin
+       }
+     };
+ 
++    /*! Selects the peer for txs that start at this node. A new random peer
++        every epoch would sooner or later be a spy. So the same peer is used as
++        long as it is connected, and again if it comes back. Another peer is
++        only chosen if no earlier one is available.
++
++        \pre Called in `zone.strand`.
++        \return Address and outgoing connection, or a nil id if there is none. */
++    std::pair<epee::net_utils::network_address, boost::uuids::uuid> get_own_stem(detail::zone& zone, const i_core_events* core)
++    {
++      assert(zone.strand.running_in_this_thread());
++
++      const uint64_t height = get_blockchain_height(*zone.p2p, core);
++      std::vector<std::pair<epee::net_utils::network_address, boost::uuids::uuid>> outs;
++      outs.reserve(connection_id_reserve_size);
++      zone.p2p->foreach_connection([&outs, height] (detail::p2p_context& context) {
++        // same height rule as `get_out_connections`
++        if (!context.m_is_income && (context.m_remote_blockchain_height + 2) >= height)
++          outs.emplace_back(context.m_remote_address, context.m_connection_id);
++        return true;
++      });
++
++      for (const auto& address : zone.own_stems)
++      {
++        for (const auto& out : outs)
++        {
++          if (out.first == address)
++            return out;
++        }
++      }
++
++      if (outs.empty())
++        return {{}, boost::uuids::nil_uuid()};
++
++      const auto& chosen = outs[crypto::rand_idx(outs.size())];
++      if (CRYPTONOTE_DANDELIONPP_OWN_STEMS <= zone.own_stems.size())
++        zone.own_stems.pop_back(); // keep the oldest, they are the most likely to be long-lived
++      zone.own_stems.push_back(chosen.first);
++      return chosen;
++    }
++
+     //! Checks fluff status for this node, and then does stem or fluff for txes
+     struct dandelionpp_notify
+     {
+@@ -591,7 +633,7 @@ namespace levin
+           core_->on_transactions_relayed(epee::to_span(txs_), relay_method::stem);
+           for (int tries = 2; 0 < tries; tries--)
+           {
+-            const boost::uuids::uuid destination = zone_->map.get_stem(source_);
++            const boost::uuids::uuid destination = source_.is_nil() ? get_own_stem(*zone_, core_).second : zone_->map.get_stem(source_);
+             if (!destination.is_nil() && make_payload_send_txs(*zone_->p2p, std::vector<blobdata>{txs_}, destination, zone_->pad_txs, false))
+             {
+               /* Source is intentionally omitted in debug log for privacy - a
+@@ -827,6 +869,32 @@ namespace levin
+     });
+   }
+ 
++  void notify::with_own_stem(std::function<void(const epee::net_utils::network_address&)> f)
++  {
++    if (!zone_ || !zone_->p2p)
++      return;
++    boost::asio::dispatch(zone_->strand, [zone = zone_, core = core_, f = std::move(f)] {
++      const auto peer = get_own_stem(*zone, core);
++      if (!peer.second.is_nil())
++        f(peer.first);
++      else
++        MDEBUG("No synchronized outgoing peer to use as the first hop of own txs");
++    });
++  }
++
++  void notify::replace_own_stem(const epee::net_utils::network_address& old, const epee::net_utils::network_address& peer)
++  {
++    if (!zone_)
++      return;
++    boost::asio::dispatch(zone_->strand, [zone = zone_, old, peer] {
++      auto& stems = zone->own_stems;
++      stems.erase(std::remove_if(stems.begin(), stems.end(), [&] (const auto& a) { return a == old || a == peer; }), stems.end());
++      stems.insert(stems.begin(), peer);
++      if (CRYPTONOTE_DANDELIONPP_OWN_STEMS < stems.size())
++        stems.pop_back();
++    });
++  }
++
+   void notify::run_epoch()
+   {
+     if (!zone_)
+diff --git a/src/cryptonote_protocol/levin_notify.h b/src/cryptonote_protocol/levin_notify.h
+index f3c85d6a6..c75e27821 100644
+--- a/src/cryptonote_protocol/levin_notify.h
++++ b/src/cryptonote_protocol/levin_notify.h
+@@ -30,6 +30,7 @@
+ 
+ #include <boost/asio/io_context.hpp>
+ #include <boost/uuid/uuid.hpp>
++#include <functional>
+ #include <memory>
+ #include <vector>
+ 
+@@ -38,6 +39,7 @@
+ #include "cryptonote_protocol/enums.h"
+ #include "cryptonote_protocol/fwd.h"
+ #include "net/enums.h"
++#include "net/net_utils_base.h"
+ #include "span.h"
+ #include "crypto/hash.h"
+ 
+@@ -106,6 +108,12 @@ namespace levin
+     void on_handshake_complete(const boost::uuids::uuid &id, bool is_income, bool tx_relay_v2);
+     void on_connection_close(const boost::uuids::uuid &id);
+ 
++    //! Call `f` later with the peer that gets this node's own txs. Never called if there is none.
++    void with_own_stem(std::function<void(const epee::net_utils::network_address&)> f);
++
++    //! From now on send this node's own txs to `peer` instead of `old`.
++    void replace_own_stem(const epee::net_utils::network_address& old, const epee::net_utils::network_address& peer);
++
+     //! Run the logic for the next epoch immediately. Only use in testing.
+     void run_epoch();
+ 
+diff --git a/src/net/CMakeLists.txt b/src/net/CMakeLists.txt
+index d37cd34bd..8737669a9 100644
+--- a/src/net/CMakeLists.txt
++++ b/src/net/CMakeLists.txt
+@@ -26,7 +26,7 @@
+ # STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
+ # THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
+-set(net_sources dandelionpp.cpp error.cpp http.cpp i2p_address.cpp parse.cpp resolve.cpp
++set(net_sources dandelionpp.cpp error.cpp http.cpp i2p_address.cpp onion_stem.cpp parse.cpp resolve.cpp
+     socks.cpp socks_connect.cpp tor_address.cpp zmq.cpp i2p_sam.cpp)
+ monero_find_all_headers(net_headers "${CMAKE_CURRENT_SOURCE_DIR}")
+ 
+diff --git a/src/net/onion_stem.cpp b/src/net/onion_stem.cpp
+new file mode 100644
+index 000000000..4e2628f6b
+--- /dev/null
++++ b/src/net/onion_stem.cpp
+@@ -0,0 +1,219 @@
++#include "onion_stem.h"
++
++#include <algorithm>
++#include <cstring>
++
++#include "crypto/blake2b.h"
++#include "crypto/chacha.h"
++#include "crypto/crypto.h"
++#include "int-util.h"
++#include "memwipe.h"
++
++namespace net
++{
++namespace onion_stem
++{
++    namespace
++    {
++        template<std::size_t N>
++        using secret = tools::scrubbed<std::array<std::uint8_t, N>>;
++        using secret32 = secret<32>;
++
++        struct hop_keys
++        {
++            secret32 stream;
++            secret32 mac;
++        };
++
++        void blake2b_named(std::uint8_t* out, const std::size_t out_size, const char (&name)[17], const secret32* key, std::initializer_list<epee::span<const std::uint8_t>> parts)
++        {
++            blake2b_param param{};
++            param.digest_length = out_size;
++            param.key_length = key ? 32 : 0;
++            param.fanout = 1;
++            param.depth = 1;
++            std::memcpy(param.personal, name, sizeof(param.personal));
++
++            blake2b_state state{};
++            blake2b_init_param(&state, &param);
++            if (key)
++            {
++                secret<BLAKE2B_BLOCKBYTES> block{};
++                std::memcpy(block.data(), key->data(), 32);
++                blake2b_update(&state, block.data(), block.size());
++            }
++            for (const auto& part : parts)
++                blake2b_update(&state, part.data(), part.size());
++            blake2b_final(&state, out, out_size);
++            memwipe(&state, sizeof(state));
++        }
++
++        //! \return Clamped copy, as required by RFC 7748
++        crypto::x25519_secret_key clamp(crypto::x25519_secret_key key)
++        {
++            key.data[0] &= 248;
++            key.data[31] &= 127;
++            key.data[31] |= 64;
++            return key;
++        }
++
++        bool get_keys(const crypto::x25519_secret_key& own, const crypto::x25519_pubkey& other, const crypto::x25519_pubkey& one_time, const crypto::x25519_pubkey& receiver, hop_keys& out)
++        {
++            crypto::x25519_pubkey shared;
++            crypto::x25519_scmul_key_unclamped(clamp(own), other, shared);
++            const bool valid = std::any_of(std::begin(shared.data), std::end(shared.data), [] (std::uint8_t b) { return b != 0; });
++
++            secret<64> both;
++            blake2b_named(both.data(), both.size(), "monero_onion_kdf", nullptr, {
++                epee::span<const std::uint8_t>{shared.data, 32}, {one_time.data, 32}, {receiver.data, 32}
++            });
++            std::memcpy(out.stream.data(), both.data(), 32);
++            std::memcpy(out.mac.data(), both.data() + 32, 32);
++            memwipe(&shared, sizeof(shared));
++            return valid;
++        }
++
++        //! XOR `data` with the key stream
++        void apply_stream(const hop_keys& keys, std::string& data)
++        {
++            static constexpr const std::uint8_t iv[CHACHA_IV_SIZE] = {0}; // every key is used once
++            crypto::chacha20(data.data(), data.size(), keys.stream.data(), iv, &data[0]);
++        }
++
++        void get_tag(const hop_keys& keys, const std::string& body, std::uint8_t* out)
++        {
++            blake2b_named(out, 16, "monero_onion_mac", std::addressof(keys.mac), {epee::strspan<std::uint8_t>(body)});
++        }
++    } // anonymous
++
++    keypair keypair::make()
++    {
++        keypair out{};
++        out.secret = clamp(crypto::x25519_secret_key_gen());
++        crypto::x25519_scmul_base_unclamped(out.secret, out.key);
++        return out;
++    }
++
++    key_id get_key_id(const crypto::x25519_pubkey& key)
++    {
++        key_id out;
++        blake2b_named(out.data(), out.size(), "monero_onion_id\0", nullptr, {{key.data, 32}});
++        return out;
++    }
++
++    std::string seal(const std::array<relay, hops>& route, const epee::span<const std::uint8_t> tx, random_bytes* random, std::string* const receipt)
++    {
++        if (max_tx_size < tx.size())
++            return {};
++        if (!random)
++            random = [] (std::size_t size, std::uint8_t* out) { crypto::rand(size, out); };
++
++        std::array<crypto::x25519_pubkey, hops> one_time;
++        std::array<hop_keys, hops> keys;
++        for (std::size_t i = 0; i < hops; ++i)
++        {
++            crypto::x25519_secret_key secret;
++            random(sizeof(secret.data), secret.data);
++            secret = clamp(secret);
++            crypto::x25519_scmul_base_unclamped(secret, one_time[i]);
++            if (!get_keys(secret, route[i].key, one_time[i], route[i].key, keys[i]))
++                return {};
++        }
++
++        // what the relays before the exit will have appended
++        std::string filler;
++        for (std::size_t i = 0; i < hops - 1; ++i)
++        {
++            filler.append(header_size, '\0');
++            std::string stream(body_size + header_size, '\0');
++            apply_stream(keys[i], stream);
++            const std::size_t start = stream.size() - filler.size();
++            for (std::size_t j = 0; j < filler.size(); ++j)
++                filler[j] ^= stream[start + j];
++        }
++
++        std::string body(header_size, '\0');
++        body[0] = char(tx.empty() ? type::decoy : type::exit);
++        const std::uint32_t tx_size = SWAP32LE(std::uint32_t(tx.size()));
++        std::memcpy(&body[1], &tx_size, sizeof(tx_size));
++        body.append(reinterpret_cast<const char*>(tx.data()), tx.size());
++        const std::size_t used = body.size();
++        body.resize(body_size - filler.size());
++        random(body.size() - used, reinterpret_cast<std::uint8_t*>(&body[used]));
++        if (receipt)
++            *receipt = tx.empty() ? body.substr(header_size, receipt_size) : std::string{};
++        apply_stream(keys[hops - 1], body);
++        body += filler;
++
++        for (std::size_t i = hops; 0 < i--; )
++        {
++            std::string packet(reinterpret_cast<const char*>(one_time[i].data), 32);
++            packet.resize(prefix_size);
++            get_tag(keys[i], body, reinterpret_cast<std::uint8_t*>(&packet[32]));
++            if (i == 0)
++                return packet + body;
++
++            const key_id id = get_key_id(route[i].key);
++            std::string plain(1, char(type::relay));
++            plain.append(reinterpret_cast<const char*>(route[i].where.data()), route[i].where.size());
++            plain.append(reinterpret_cast<const char*>(id.data()), id.size());
++            plain.append(8, '\0'); // for the anti-spam puzzle, not used yet
++            plain += packet;
++            plain.resize(header_size, '\0');
++            plain.append(body, 0, body_size - header_size);
++            apply_stream(keys[i - 1], plain);
++            body = std::move(plain);
++        }
++        return {}; // not reached
++    }
++
++    bool open(const keypair& self, const std::string& packet, opened& out)
++    {
++        if (packet.size() != packet_size)
++            return false;
++
++        crypto::x25519_pubkey one_time;
++        std::memcpy(one_time.data, packet.data(), 32);
++        hop_keys keys;
++        if (!get_keys(self.secret, one_time, one_time, self.key, keys))
++            return false;
++
++        std::string body = packet.substr(prefix_size);
++        std::array<std::uint8_t, 16> tag;
++        get_tag(keys, body, tag.data());
++        std::uint8_t differs = 0;
++        for (std::size_t i = 0; i < tag.size(); ++i)
++            differs |= tag[i] ^ std::uint8_t(packet[32 + i]);
++        if (differs)
++            return false;
++
++        body.append(header_size, '\0');
++        apply_stream(keys, body);
++
++        out = opened{};
++        out.kind = type(std::uint8_t(body[0]));
++        switch (out.kind)
++        {
++        case type::relay:
++            std::memcpy(out.next.data(), &body[1], out.next.size());
++            std::memcpy(out.next_key.data(), &body[19], out.next_key.size());
++            out.data = body.substr(35, prefix_size) + body.substr(header_size);
++            return true;
++        case type::exit:
++        {
++            std::uint32_t size = 0;
++            std::memcpy(&size, &body[1], sizeof(size));
++            size = SWAP32LE(size);
++            if (size == 0 || max_tx_size < size)
++                return false;
++            out.data = body.substr(header_size, size);
++            return true;
++        }
++        case type::decoy:
++            out.data = body.substr(header_size, receipt_size);
++            return true;
++        }
++        return false;
++    }
++} // onion_stem
++} // net
+diff --git a/src/net/onion_stem.h b/src/net/onion_stem.h
+new file mode 100644
+index 000000000..4eb4e6d80
+--- /dev/null
++++ b/src/net/onion_stem.h
+@@ -0,0 +1,65 @@
++//! \file Packets for sending a tx through four relays before Dandelion++. Prototype for simulations.
++
++#pragma once
++
++#include <array>
++#include <cstdint>
++#include <string>
++
++#include "crypto/x25519.h"
++#include "span.h"
++
++namespace net
++{
++namespace onion_stem
++{
++    constexpr const std::size_t hops = 4;
++    constexpr const std::size_t header_size = 96;   //!< used up by every hop
++    constexpr const std::size_t packet_size = 16384;
++    constexpr const std::size_t prefix_size = 48;   //!< one-time key and tag
++    constexpr const std::size_t body_size = packet_size - prefix_size;
++    constexpr const std::size_t receipt_size = 32;  //!< random bytes that only the sender and the last relay of a decoy know
++    constexpr const std::size_t max_tx_size = body_size - hops * header_size;
++
++    using address = std::array<std::uint8_t, 18>;   //!< IPv6 or mapped IPv4, then the port in network order
++    using key_id = std::array<std::uint8_t, 8>;
++
++    struct relay
++    {
++        address where;
++        crypto::x25519_pubkey key;
++    };
++
++    struct keypair
++    {
++        crypto::x25519_secret_key secret;
++        crypto::x25519_pubkey key;
++
++        static keypair make();
++    };
++
++    enum class type : std::uint8_t { relay = 1, exit = 2, decoy = 3 };
++
++    struct opened
++    {
++        type kind;
++        address next;       //!< only for `relay`
++        key_id next_key;    //!< only for `relay`
++        std::string data;   //!< the next packet for `relay`, the tx for `exit`, the receipt for `decoy`
++    };
++
++    using random_bytes = void(std::size_t, std::uint8_t*);
++
++    key_id get_key_id(const crypto::x25519_pubkey& key);
++
++    /*! \param route Entry relay first.
++        \param tx Empty makes a decoy.
++        \param random Only replaced by tests.
++        \param receipt If not null, set to the receipt of a decoy.
++        \return Packet for the first relay, or an empty string if `tx` is too large. */
++    std::string seal(const std::array<relay, hops>& route, epee::span<const std::uint8_t> tx, random_bytes* random = nullptr, std::string* receipt = nullptr);
++
++    //! \return False if `packet` was not made for `self` or was changed on the way.
++    bool open(const keypair& self, const std::string& packet, opened& out);
++} // onion_stem
++} // net
+diff --git a/src/p2p/net_node.cpp b/src/p2p/net_node.cpp
+index 355eb8074..8ab261c77 100644
+--- a/src/p2p/net_node.cpp
++++ b/src/p2p/net_node.cpp
+@@ -169,6 +169,7 @@ namespace nodetool
+     const command_line::arg_descriptor<bool> arg_no_sync = {"no-sync", "Don't synchronize the blockchain with other peers", false};
+     const command_line::arg_descriptor<bool> arg_enable_dns_blocklist = {"enable-dns-blocklist", "Apply realtime blocklist from DNS", false};
+ 
++    const command_line::arg_descriptor<bool> arg_onion_stem = {"onion-stem", "Experimental, only for simulations: send own txs through three relays before Dandelion++, and relay for others"};
+     const command_line::arg_descriptor<bool>        arg_no_igd  = {"no-igd", "Disable UPnP port mapping"};
+     const command_line::arg_descriptor<std::string> arg_igd = {"igd", "UPnP port mapping (disabled)", "disabled"};
+     const command_line::arg_descriptor<bool>        arg_p2p_use_ipv6  = {"p2p-use-ipv6", "Enable IPv6 for p2p", false};
+diff --git a/src/p2p/net_node.h b/src/p2p/net_node.h
+index 4dfe23291..c9a426a09 100644
+--- a/src/p2p/net_node.h
++++ b/src/p2p/net_node.h
+@@ -57,6 +57,7 @@
+ #include "p2p_protocol_defs.h"
+ #include "storages/levin_abstract_invoke2.h"
+ #include "net_peerlist.h"
++#include "onion_relay.h"
+ #include "math_helper.h"
+ #include "net_node_common.h"
+ #include "net/enums.h"
+@@ -385,6 +386,9 @@ namespace nodetool
+       HANDLE_INVOKE_T2(COMMAND_TIMED_SYNC, &node_server::handle_timed_sync)
+       HANDLE_INVOKE_T2(COMMAND_PING, &node_server::handle_ping)
+       HANDLE_INVOKE_T2(COMMAND_REQUEST_SUPPORT_FLAGS, &node_server::handle_get_support_flags)
++      HANDLE_INVOKE_T2(COMMAND_ONION_KEY, &node_server::handle_onion_key)
++      HANDLE_INVOKE_T2(COMMAND_ONION_RECEIPT, &node_server::handle_onion_receipt)
++      HANDLE_INVOKE_T2(COMMAND_ONION_PACKET, &node_server::handle_onion_packet)
+       CHAIN_INVOKE_MAP_TO_OBJ_FORCE_CONTEXT(m_payload_handler, typename t_payload_net_handler::connection_context&)
+     END_INVOKE_MAP2()
+ 
+@@ -395,8 +399,18 @@ namespace nodetool
+     int handle_timed_sync(int command, typename COMMAND_TIMED_SYNC::request& arg, typename COMMAND_TIMED_SYNC::response& rsp, p2p_connection_context& context);
+     int handle_ping(int command, COMMAND_PING::request& arg, COMMAND_PING::response& rsp, p2p_connection_context& context);
+     int handle_get_support_flags(int command, COMMAND_REQUEST_SUPPORT_FLAGS::request& arg, COMMAND_REQUEST_SUPPORT_FLAGS::response& rsp, p2p_connection_context& context);
++    int handle_onion_key(int command, COMMAND_ONION_KEY::request& arg, COMMAND_ONION_KEY::response& rsp, p2p_connection_context& context);
++    int handle_onion_receipt(int command, COMMAND_ONION_RECEIPT::request& arg, COMMAND_ONION_RECEIPT::response& rsp, p2p_connection_context& context);
++    int handle_onion_packet(int command, COMMAND_ONION_PACKET::request& arg, COMMAND_ONION_PACKET::response& rsp, p2p_connection_context& context);
+     bool init_config();
+     bool store_config();
++    void init_onion_relay();
++    std::string get_onion_key(const network_zone& zone) const;
++    void learn_onion_key_from(const epee::net_utils::network_address& where, const std::string& key);
++    template<class t_command>
++    boost::optional<typename t_command::response> invoke_and_wait(const p2p_connection_context& context, const typename t_command::request& arg);
++    bool deliver_onion_packet(const epee::net_utils::network_address& to, const net::onion_stem::key_id& key, const std::string& packet);
++    void learn_onion_key(const std::map<epee::net_utils::network_address, crypto::x25519_pubkey>& known);
+ 
+ 
+     //----------------- levin_commands_handler -------------------------------------------------------------
+@@ -540,6 +554,7 @@ namespace nodetool
+     std::map<epee::net_utils::zone, network_zone> m_network_zones;
+ 
+     pending_pingbacks m_pending_pingbacks;
++    std::unique_ptr<onion_relay> m_onion; //!< only with --onion-stem
+ 
+     std::map<std::string, time_t> m_conn_fails_cache;
+     epee::critical_section m_conn_fails_cache_lock;
+@@ -584,6 +599,7 @@ namespace nodetool
+     extern const command_line::arg_descriptor<std::vector<std::string> > arg_anonymous_inbound;
+     extern const command_line::arg_descriptor<std::string> arg_ban_list;
+     extern const command_line::arg_descriptor<bool> arg_p2p_hide_my_port;
++    extern const command_line::arg_descriptor<bool> arg_onion_stem;
+     extern const command_line::arg_descriptor<bool> arg_no_sync;
+     extern const command_line::arg_descriptor<bool> arg_enable_dns_blocklist;
+ 
+diff --git a/src/p2p/net_node.inl b/src/p2p/net_node.inl
+index 5e60d01e4..5b1501d79 100644
+--- a/src/p2p/net_node.inl
++++ b/src/p2p/net_node.inl
+@@ -31,6 +31,8 @@
+ // IP blocking adapted from Boolberry
+ 
+ #include <algorithm>
++#include <cstring>
++#include <future>
+ #include <boost/bind/bind.hpp>
+ #include <boost/date_time/posix_time/posix_time.hpp>
+ #include <boost/filesystem/operations.hpp>
+@@ -279,6 +281,7 @@ namespace nodetool
+     command_line::add_arg(desc, arg_anonymous_inbound);
+     command_line::add_arg(desc, arg_ban_list);
+     command_line::add_arg(desc, arg_p2p_hide_my_port);
++    command_line::add_arg(desc, arg_onion_stem);
+     command_line::add_arg(desc, arg_no_sync);
+     command_line::add_arg(desc, arg_enable_dns_blocklist);
+     command_line::add_arg(desc, arg_no_igd);
+@@ -1267,6 +1270,9 @@ namespace nodetool
+     if(m_external_port)
+       MDEBUG("External port defined as " << m_external_port);
+ 
++    if (command_line::get_arg(vm, arg_onion_stem) && !m_offline && public_zone.m_connect == &public_connect)
++      init_onion_relay();
++
+     return res;
+   }
+   //-----------------------------------------------------------------------------------
+@@ -1317,6 +1323,9 @@ namespace nodetool
+       if (zone.first != epee::net_utils::zone::public_)
+         schedule_anonymous_peer_sync(zone.second);
+ 
++    if (m_onion)
++      m_onion->start();
++
+     //here you can set worker threads count
+     int thrds_count = 10;
+     boost::thread::attributes attrs;
+@@ -1346,6 +1355,8 @@ namespace nodetool
+   {
+     m_pending_pingbacks.stop();
+     kill();
++    if (m_onion)
++      m_onion->stop();
+ 
+     if (!m_offline)
+     {
+@@ -1392,6 +1403,8 @@ namespace nodetool
+       return true;
+     }
+     m_pending_pingbacks.stop();
++    if (m_onion)
++      m_onion->request_stop();
+     MDEBUG("[node] stopping server payload handler");
+     m_payload_handler.stop();
+ 
+@@ -1467,6 +1480,8 @@ namespace nodetool
+         add_host_fail(context.m_remote_address);
+         return;
+       }
++      learn_onion_key_from(context.m_remote_address, rsp.node_data.onion_key);
++
+       hsh_result = true;
+       if(!just_take_peerlist)
+       {
+@@ -2507,6 +2522,29 @@ namespace nodetool
+     if (origin != enet::zone::invalid)
+       return send(*m_network_zones.begin()); // send all txs received via p2p over public network
+ 
++    if (m_onion && tx_relay == cryptonote::relay_method::local && m_network_zones.size() == 1)
++    {
++      std::size_t kept = 0;
++      for (std::size_t i = 0; i < txs.size(); ++i)
++      {
++        if (m_onion->send(txs[i], tx_hashes[i]))
++        {
++          m_payload_handler.on_onion_sent(txs[i]);
++          continue;
++        }
++        if (kept != i)
++        {
++          txs[kept] = std::move(txs[i]);
++          tx_hashes[kept] = tx_hashes[i];
++        }
++        ++kept;
++      }
++      txs.resize(kept);
++      tx_hashes.resize(kept);
++      if (txs.empty())
++        return enet::zone::public_;
++    }
++
+     if (m_network_zones.size() <= 2)
+       return send(*m_network_zones.rbegin()); // see static asserts below; sends over anonymity network iff enabled
+ 
+@@ -2856,6 +2894,7 @@ namespace nodetool
+     for (const auto &e: rsp.local_peerlist_new)
+       context.sent_addresses.insert(e.adr);
+     get_local_node_data(rsp.node_data, zone);
++    rsp.node_data.onion_key = get_onion_key(zone);
+     m_payload_handler.get_payload_sync_data(rsp.payload_data);
+     LOG_DEBUG_CC(context, "COMMAND_HANDSHAKE");
+     return 1;
+@@ -3306,4 +3345,189 @@ namespace nodetool
+       return {std::move(con)};
+     return boost::none;
+   }
++
++  //-----------------------------------------------------------------------------------
++  template<class t_payload_net_handler>
++  void node_server<t_payload_net_handler>::init_onion_relay()
++  {
++    network_zone& zone = m_network_zones.at(epee::net_utils::zone::public_);
++    onion_relay::callbacks call;
++    call.deliver = [this] (const auto& to, const auto& key, const auto& packet) { return deliver_onion_packet(to, key, packet); };
++    call.with_entry = [&zone] (auto f) { zone.m_notifier.with_own_stem(std::move(f)); };
++    call.replace_entry = [&zone] (const auto& old, const auto& peer) { zone.m_notifier.replace_own_stem(old, peer); };
++    call.get_peers = [&zone]
++    {
++      std::vector<epee::net_utils::network_address> out;
++      zone.m_net_server.get_config_object().foreach_connection([&out] (const p2p_connection_context& context) {
++        if (!context.m_is_income && context.peer_id && context.m_state == cryptonote::cryptonote_connection_context::state_normal)
++          out.push_back(context.m_remote_address);
++        return true;
++      });
++      return out;
++    };
++    call.has_arrived = [this, &zone] (const epee::net_utils::network_address& peer, const std::string& receipt) -> boost::optional<bool>
++    {
++      boost::optional<p2p_connection_context> con;
++      zone.m_net_server.get_config_object().foreach_connection([&] (const p2p_connection_context& context) {
++        if (!context.m_is_income && context.peer_id && context.m_remote_address == peer)
++          con = context;
++        return !con;
++      });
++      if (!con)
++        return boost::none;
++      COMMAND_ONION_RECEIPT::request arg{};
++      arg.receipt = receipt;
++      const auto answer = invoke_and_wait<COMMAND_ONION_RECEIPT>(*con, arg);
++      if (!answer)
++        return boost::none;
++      return answer->arrived;
++    };
++    call.is_known_address = [this, &zone] (const epee::net_utils::network_address& address)
++    {
++      bool found = false;
++      for (const bool white : {true, false})
++      {
++        zone.m_peerlist.foreach(white, [&] (const peerlist_entry& peer) {
++          found |= peer.adr == address;
++          return !found;
++        });
++      }
++      return (found || is_addr_connected(address)) && is_remote_host_allowed(address);
++    };
++    call.on_exit_tx = [this] (const std::string& tx) { m_payload_handler.on_onion_tx(tx); };
++    call.is_public = [this] (const crypto::hash& id) { return m_payload_handler.is_tx_done(id); };
++    call.give_up = [&zone] (const std::string& tx, const crypto::hash& id)
++    {
++      zone.m_notifier.send_txs({tx}, {id}, boost::uuids::nil_uuid(), cryptonote::relay_method::local);
++    };
++    call.learn_key = [this] (const auto& known) { learn_onion_key(known); };
++    onion_relay::settings config{};
++    if (m_nettype == cryptonote::FAKECHAIN)
++      config.min_relays = 5; // regtest networks are small
++    m_onion.reset(new onion_relay{std::move(call), config});
++  }
++  //-----------------------------------------------------------------------------------
++  template<class t_payload_net_handler>
++  std::string node_server<t_payload_net_handler>::get_onion_key(const network_zone& zone) const
++  {
++    if (!m_onion || m_hide_my_port || &zone != &m_network_zones.at(epee::net_utils::zone::public_))
++      return {};
++    return {reinterpret_cast<const char*>(m_onion->key().data), sizeof(m_onion->key().data)};
++  }
++  //-----------------------------------------------------------------------------------
++  template<class t_payload_net_handler>
++  void node_server<t_payload_net_handler>::learn_onion_key_from(const epee::net_utils::network_address& where, const std::string& key)
++  {
++    crypto::x25519_pubkey pub;
++    if (!m_onion || where.get_zone() != epee::net_utils::zone::public_ || key.size() != sizeof(pub.data))
++      return;
++    std::memcpy(pub.data, key.data(), sizeof(pub.data));
++    m_onion->on_key(where, pub);
++  }
++  //-----------------------------------------------------------------------------------
++  template<class t_payload_net_handler>
++  template<class t_command>
++  boost::optional<typename t_command::response> node_server<t_payload_net_handler>::invoke_and_wait(const p2p_connection_context& context, const typename t_command::request& arg)
++  {
++    using result = boost::optional<typename t_command::response>;
++    const auto done = std::make_shared<std::promise<result>>();
++    auto answer = done->get_future();
++    const std::chrono::milliseconds timeout{P2P_DEFAULT_HANDSHAKE_INVOKE_TIMEOUT};
++    network_zone& zone = m_network_zones.at(context.m_remote_address.get_zone());
++    if (!epee::net_utils::async_invoke_remote_command2<typename t_command::response>(context, t_command::ID, arg, zone.m_net_server.get_config_object(),
++      [done] (int code, const typename t_command::response& rsp, p2p_connection_context&) { done->set_value(0 < code ? result{rsp} : result{}); }, timeout))
++      return boost::none;
++    if (answer.wait_for(timeout + std::chrono::seconds{1}) != std::future_status::ready)
++      return boost::none;
++    return answer.get();
++  }
++  //-----------------------------------------------------------------------------------
++  template<class t_payload_net_handler>
++  int node_server<t_payload_net_handler>::handle_onion_key(int command, COMMAND_ONION_KEY::request& arg, COMMAND_ONION_KEY::response& rsp, p2p_connection_context& context)
++  {
++    rsp.onion_key = get_onion_key(m_network_zones.at(context.m_remote_address.get_zone()));
++    return 1;
++  }
++  //-----------------------------------------------------------------------------------
++  template<class t_payload_net_handler>
++  int node_server<t_payload_net_handler>::handle_onion_receipt(int command, COMMAND_ONION_RECEIPT::request& arg, COMMAND_ONION_RECEIPT::response& rsp, p2p_connection_context& context)
++  {
++    rsp.arrived = m_onion && m_onion->has_receipt(arg.receipt);
++    return 1;
++  }
++  //-----------------------------------------------------------------------------------
++  template<class t_payload_net_handler>
++  int node_server<t_payload_net_handler>::handle_onion_packet(int command, COMMAND_ONION_PACKET::request& arg, COMMAND_ONION_PACKET::response& rsp, p2p_connection_context& context)
++  {
++    if (m_onion && context.m_remote_address.get_zone() == epee::net_utils::zone::public_)
++      m_onion->on_packet(std::move(arg.packet));
++    return 1;
++  }
++  //-----------------------------------------------------------------------------------
++  template<class t_payload_net_handler>
++  bool node_server<t_payload_net_handler>::deliver_onion_packet(const epee::net_utils::network_address& to, const net::onion_stem::key_id& key, const std::string& packet)
++  {
++    network_zone& zone = m_network_zones.at(epee::net_utils::zone::public_);
++    if (to.get_zone() != epee::net_utils::zone::public_ || zone.m_net_server.is_stop_signal_sent())
++      return false;
++
++    boost::optional<p2p_connection_context> con;
++    zone.m_net_server.get_config_object().foreach_connection([&] (const p2p_connection_context& context) {
++      if (!context.m_is_income && context.peer_id && context.m_remote_address == to)
++        con = context;
++      return !con;
++    });
++    const bool is_new = !con;
++    if (is_new)
++    {
++      con = zone.m_connect(zone, to, m_ssl_support);
++      if (!con)
++        return false;
++      const auto answer = invoke_and_wait<COMMAND_ONION_KEY>(*con, {});
++      if (answer)
++        learn_onion_key_from(to, answer->onion_key);
++    }
++
++    // the node may have a new key, or the sender may have been given a wrong one
++    bool sent = false;
++    const auto announced = m_onion->get_key_id(to);
++    if (announced && *announced == key)
++    {
++      COMMAND_ONION_PACKET::request arg{};
++      arg.packet = packet;
++      sent = bool(invoke_and_wait<COMMAND_ONION_PACKET>(*con, arg));
++    }
++    if (is_new)
++      zone.m_net_server.get_config_object().close(con->m_connection_id, false);
++    return sent;
++  }
++  //-----------------------------------------------------------------------------------
++  template<class t_payload_net_handler>
++  void node_server<t_payload_net_handler>::learn_onion_key(const std::map<epee::net_utils::network_address, crypto::x25519_pubkey>& known)
++  {
++    network_zone& zone = m_network_zones.at(epee::net_utils::zone::public_);
++    if (zone.m_net_server.is_stop_signal_sent())
++      return;
++    std::vector<peerlist_entry> peers;
++    for (const bool white : {true, false})
++    {
++      zone.m_peerlist.foreach(white, [&] (const peerlist_entry& peer) {
++        if (!known.count(peer.adr))
++          peers.push_back(peer);
++        return true;
++      });
++      if (!peers.empty())
++        break;
++    }
++    while (!peers.empty())
++    {
++      std::swap(peers.back(), peers[crypto::rand_idx(peers.size())]);
++      const peerlist_entry peer = peers.back();
++      peers.pop_back();
++      if (should_skip_connect_address(peer.adr, m_use_ipv6) || !is_remote_host_allowed(peer.adr) || is_addr_recently_failed(peer.adr) || is_addr_connected(peer.adr))
++        continue;
++      check_connection_and_handshake_with_peer(peer.adr, peer.last_seen);
++      return;
++    }
++  }
+ }
+diff --git a/src/p2p/onion_relay.cpp b/src/p2p/onion_relay.cpp
+new file mode 100644
+index 000000000..67d6d43b5
+--- /dev/null
++++ b/src/p2p/onion_relay.cpp
+@@ -0,0 +1,512 @@
++#include "onion_relay.h"
++
++#include <boost/asio/executor_work_guard.hpp>
++#include <boost/asio/post.hpp>
++#include <boost/asio/steady_timer.hpp>
++#include <algorithm>
++#include <cstring>
++#include <random>
++
++#include "crypto/crypto.h"
++#include "misc_log_ex.h"
++
++#undef MONERO_DEFAULT_LOG_CATEGORY
++#define MONERO_DEFAULT_LOG_CATEGORY "net.p2p.onion"
++
++namespace nodetool
++{
++  namespace
++  {
++    namespace stem = net::onion_stem;
++    constexpr const std::size_t max_seen = 100000;
++    constexpr const std::size_t max_pending = 1000;
++    constexpr const std::size_t max_receipts = 10000;
++
++    std::chrono::milliseconds exponential(const std::chrono::milliseconds average)
++    {
++      if (average.count() <= 0)
++        return std::chrono::milliseconds{0};
++      crypto::random_device random{};
++      return std::chrono::milliseconds{std::int64_t(std::exponential_distribution<double>{1.0 / average.count()}(random))};
++    }
++
++    std::string prefix(const stem::address& where, const std::size_t ipv4, const std::size_t ipv6)
++    {
++      static constexpr const std::uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
++      const bool is_v4 = std::memcmp(where.data(), mapped, sizeof(mapped)) == 0;
++      return std::string(reinterpret_cast<const char*>(where.data()), is_v4 ? 12 + ipv4 : ipv6);
++    }
++  }
++
++  onion_relay::onion_relay(callbacks call, settings config)
++    : m_call(std::move(call)), m_config(config), m_self(stem::keypair::make()), m_io(), m_threads(), m_stopping(false),
++      m_lock(), m_keys(), m_pending(), m_queue(), m_seen(), m_seen_order(),
++      m_receipts(), m_receipts_order(), m_lost(), m_next_replace()
++  {}
++
++  onion_relay::~onion_relay() { stop(); }
++
++  void onion_relay::start()
++  {
++    for (unsigned i = 0; i < m_config.threads; ++i)
++    {
++      m_threads.emplace_back([this] {
++        const auto work = boost::asio::make_work_guard(m_io);
++        while (!m_stopping)
++        {
++          try { m_io.run(); }
++          catch (const std::exception& e) { MERROR("Onion relay: " << e.what()); }
++        }
++      });
++    }
++    if (m_config.beat_window.count())
++      every(m_config.beat_window, [this] { beat(); });
++    if (m_config.test_window.count())
++      every(m_config.test_window, [this] { send_test(); });
++    if (m_config.learn_interval.count())
++      after(m_config.learn_interval, [this] { learn_loop(); });
++  }
++
++  void onion_relay::request_stop()
++  {
++    m_stopping = true;
++    m_io.stop();
++  }
++
++  void onion_relay::stop()
++  {
++    request_stop();
++    for (auto& thread : m_threads)
++      if (thread.joinable())
++        thread.join();
++    m_threads.clear();
++  }
++
++  void onion_relay::after(const std::chrono::milliseconds delay, std::function<void()> todo)
++  {
++    auto timer = std::make_shared<boost::asio::steady_timer>(m_io, delay);
++    timer->async_wait([this, timer, todo = std::move(todo)] (const boost::system::error_code error) {
++      if (!error && !m_stopping)
++        todo();
++    });
++  }
++
++  void onion_relay::every(const std::chrono::milliseconds window, std::function<void()> todo)
++  {
++    const std::chrono::milliseconds moment{crypto::rand_range<std::int64_t>(0, window.count() - 1)};
++    after(moment, todo);
++    after(window, [this, window, todo] { every(window, todo); });
++  }
++
++  stem::address onion_relay::pack(const address& where)
++  {
++    stem::address out{};
++    std::uint16_t port = 0;
++    if (where.get_type_id() == epee::net_utils::ipv4_network_address::get_type_id())
++    {
++      const auto& v4 = where.as<epee::net_utils::ipv4_network_address>();
++      const std::uint32_t ip = v4.ip(); // network order
++      out[10] = out[11] = 0xff;
++      std::memcpy(out.data() + 12, &ip, 4);
++      port = v4.port();
++    }
++    else if (where.get_type_id() == epee::net_utils::ipv6_network_address::get_type_id())
++    {
++      const auto& v6 = where.as<epee::net_utils::ipv6_network_address>();
++      const auto bytes = v6.ip().to_bytes();
++      std::memcpy(out.data(), bytes.data(), 16);
++      port = v6.port();
++    }
++    out[16] = port >> 8;
++    out[17] = port & 0xff;
++    return out;
++  }
++
++  boost::optional<onion_relay::address> onion_relay::unpack(const stem::address& where)
++  {
++    const std::uint16_t port = (std::uint16_t(where[16]) << 8) | where[17];
++    if (!port)
++      return boost::none;
++    boost::asio::ip::address_v6::bytes_type bytes;
++    std::memcpy(bytes.data(), where.data(), 16);
++    const boost::asio::ip::address_v6 v6{bytes};
++    if (!v6.is_v4_mapped())
++      return address{epee::net_utils::ipv6_network_address{v6, port}};
++    std::uint32_t ip = 0;
++    std::memcpy(&ip, where.data() + 12, 4);
++    return address{epee::net_utils::ipv4_network_address{ip, port}};
++  }
++
++  void onion_relay::on_key(const address& where, const crypto::x25519_pubkey& key)
++  {
++    if (key == crypto::x25519_pubkey{} || key == m_self.key)
++      return;
++    const std::lock_guard<std::mutex> lock{m_lock};
++    m_keys[where] = key;
++  }
++
++  boost::optional<stem::key_id> onion_relay::get_key_id(const address& where) const
++  {
++    const std::lock_guard<std::mutex> lock{m_lock};
++    const auto found = m_keys.find(where);
++    if (found == m_keys.end())
++      return boost::none;
++    return stem::get_key_id(found->second);
++  }
++
++  boost::optional<std::array<stem::relay, stem::hops>> onion_relay::make_route(const address& entry, const address* const last) const
++  {
++    std::array<stem::relay, stem::hops> route;
++    std::map<std::string, std::vector<stem::relay>> subnets; // by /24, because spies often own many addresses in one
++    {
++      const std::lock_guard<std::mutex> lock{m_lock};
++      const auto found = m_keys.find(entry);
++      if (found == m_keys.end())
++        return boost::none;
++      route[0] = {pack(entry), found->second};
++      for (const auto& known : m_keys)
++      {
++        const stem::relay relay{pack(known.first), known.second};
++        subnets[prefix(relay.where, 3, 4)].push_back(relay);
++      }
++    }
++
++    std::vector<std::size_t> fixed{0};
++    if (last)
++    {
++      const std::lock_guard<std::mutex> lock{m_lock};
++      const auto found = m_keys.find(*last);
++      if (found == m_keys.end() || prefix(route[0].where, 2, 4) == prefix(pack(*last), 2, 4))
++        return boost::none;
++      route.back() = {pack(*last), found->second};
++      fixed.push_back(route.size() - 1);
++    }
++
++    // never two relays in one /16
++    const auto leave_out = [&subnets] (const stem::relay& relay) {
++      const std::string used = prefix(relay.where, 2, 4);
++      for (auto it = subnets.begin(); it != subnets.end(); )
++        it = it->first.compare(0, used.size(), used) == 0 ? subnets.erase(it) : std::next(it);
++    };
++    for (const std::size_t i : fixed)
++      leave_out(route[i]);
++    for (std::size_t i = 1; i < route.size() - (last ? 1 : 0); ++i)
++    {
++      if (subnets.empty())
++        return boost::none;
++      const auto& relays = std::next(subnets.begin(), crypto::rand_idx(subnets.size()))->second;
++      route[i] = relays[crypto::rand_idx(relays.size())];
++      leave_out(route[i]);
++    }
++    return route;
++  }
++
++  void onion_relay::send_through(const address& entry, const std::string& tx)
++  {
++    const auto route = make_route(entry);
++    if (!route)
++    {
++      MDEBUG("No onion route");
++      return;
++    }
++    const std::string packet = stem::seal(*route, epee::strspan<std::uint8_t>(tx));
++    if (packet.empty() || !m_call.deliver(entry, stem::get_key_id(route->front().key), packet))
++      MDEBUG("Could not pass a packet to the first relay");
++    else
++      MDEBUG("Passed a packet to the first relay");
++  }
++
++  bool onion_relay::send(std::string tx, const crypto::hash& id)
++  {
++    if (tx.empty() || stem::max_tx_size < tx.size())
++      return false;
++    {
++      const std::lock_guard<std::mutex> lock{m_lock};
++      if (m_pending.count(id))
++        return true;
++      if (m_keys.size() < m_config.min_relays || max_pending <= m_pending.size())
++        return false;
++      m_pending.emplace(id, pending{std::move(tx), 0});
++      m_queue.push_back(id);
++    }
++    return true;
++  }
++
++  void onion_relay::beat()
++  {
++    m_call.with_entry([this] (const address& entry) {
++      boost::asio::post(m_io, [this, entry] {
++        if (get_key_id(entry))
++          return beat_through(entry);
++        // this peer does not know the onion route, so take one that does
++        std::vector<address> peers = m_call.get_peers();
++        peers.erase(std::remove_if(peers.begin(), peers.end(), [this] (const address& a) { return !get_key_id(a); }), peers.end());
++        if (peers.empty())
++          return;
++        const address other = peers[crypto::rand_idx(peers.size())];
++        m_call.replace_entry(entry, other);
++        beat_through(other);
++      });
++    });
++  }
++
++  //! Always exactly one packet: a tx if one waits, otherwise a decoy.
++  void onion_relay::beat_through(const address& entry)
++  {
++    std::string tx;
++    crypto::hash id{};
++    {
++      const std::lock_guard<std::mutex> lock{m_lock};
++      while (!m_queue.empty() && tx.empty())
++      {
++        id = m_queue.front();
++        m_queue.pop_front();
++        const auto found = m_pending.find(id);
++        if (found == m_pending.end())
++          continue;
++        tx = found->second.tx;
++        ++found->second.tries;
++      }
++    }
++    if (tx.empty())
++      return send_decoy(entry, m_call.get_peers());
++
++    MDEBUG("Sending " << id << " through an onion route");
++    after(m_config.retry_min + exponential(m_config.retry_extra), [this, id] { check_tx(id); });
++    send_through(entry, tx);
++  }
++
++  void onion_relay::check_tx(const crypto::hash& id)
++  {
++    const bool done = m_call.is_public(id);
++    std::string tx;
++    {
++      const std::lock_guard<std::mutex> lock{m_lock};
++      const auto found = m_pending.find(id);
++      if (found == m_pending.end())
++        return;
++      if (!done && found->second.tries < m_config.tries)
++      {
++        m_queue.push_back(id);
++        return;
++      }
++      tx = std::move(found->second.tx);
++      m_pending.erase(found);
++    }
++    if (done)
++      return;
++    MDEBUG("No onion route worked for " << id << ", using Dandelion++");
++    m_call.give_up(tx, id);
++  }
++
++  void onion_relay::on_packet(std::string packet)
++  {
++    if (packet.size() == stem::packet_size && !m_stopping)
++      boost::asio::post(m_io, [this, packet = std::move(packet)] { open(packet); });
++  }
++
++  void onion_relay::open(const std::string& packet)
++  {
++    {
++      // the same packet twice would let a spy recognise it at a later relay
++      const std::lock_guard<std::mutex> lock{m_lock};
++      const std::string id = packet.substr(0, stem::prefix_size);
++      if (!m_seen.insert(id).second)
++        return;
++      m_seen_order.push_back(id);
++      if (max_seen < m_seen_order.size())
++      {
++        m_seen.erase(m_seen_order.front());
++        m_seen_order.pop_front();
++      }
++    }
++
++    stem::opened opened;
++    if (!stem::open(m_self, packet, opened))
++    {
++      MDEBUG("Dropping an onion packet that cannot be opened");
++      return;
++    }
++
++    switch (opened.kind)
++    {
++    case stem::type::relay:
++    {
++      const auto next = unpack(opened.next);
++      if (!next || !m_call.is_known_address(*next))
++      {
++        MDEBUG("Dropping an onion packet for an unknown address");
++        break;
++      }
++      // Without this, spies before and after this relay can match the times.
++      after(std::min(exponential(m_config.relay_delay), m_config.max_relay_delay), [this, next = *next, key = opened.next_key, data = std::move(opened.data)] {
++        if (!m_call.deliver(next, key, data))
++          MDEBUG("Could not pass on an onion packet");
++        else
++          MDEBUG("Passed on an onion packet");
++      });
++      break;
++    }
++    case stem::type::exit:
++      MDEBUG("Exit of an onion route, waiting before Dandelion++");
++      after(exponential(m_config.exit_delay), [this, tx = std::move(opened.data)] { m_call.on_exit_tx(tx); });
++      break;
++    case stem::type::decoy:
++    {
++      MDEBUG("Got a decoy");
++      const std::lock_guard<std::mutex> lock{m_lock};
++      if (m_receipts.insert(opened.data).second)
++        m_receipts_order.push_back(opened.data);
++      if (max_receipts < m_receipts_order.size())
++      {
++        m_receipts.erase(m_receipts_order.front());
++        m_receipts_order.pop_front();
++      }
++      break;
++    }
++    }
++  }
++
++  void onion_relay::send_test()
++  {
++    // The first hop is tested by its beats. The other peers need tests too: spies later in the route can lose packets
++    // to make an honest first hop look bad, and only the comparison with the other peers shows that.
++    m_call.with_entry([this] (const address& entry) {
++      boost::asio::post(m_io, [this, entry] {
++        const std::vector<address> peers = m_call.get_peers();
++        std::vector<address> others;
++        for (const address& peer : peers)
++          if (peer != entry && get_key_id(peer))
++            others.push_back(peer);
++        if (others.empty())
++          return;
++        std::shuffle(others.begin(), others.end(), crypto::random_device{});
++        address chosen = others.front();
++        {
++          // the one with the fewest tests, or any when all have enough, so that newer results replace old ones
++          const std::lock_guard<std::mutex> lock{m_lock};
++          std::size_t fewest = m_config.tests;
++          for (const address& peer : others)
++          {
++            const auto found = m_lost.find(peer);
++            const std::size_t tests = found == m_lost.end() ? 0 : found->second.size();
++            if (tests < fewest)
++            {
++              fewest = tests;
++              chosen = peer;
++            }
++          }
++        }
++        send_decoy(chosen, peers);
++      });
++    });
++  }
++
++  void onion_relay::send_decoy(const address& entry, std::vector<address> peers)
++  {
++    std::shuffle(peers.begin(), peers.end(), crypto::random_device{});
++    for (const address& last : peers)
++    {
++      if (last == entry)
++        continue;
++      const auto route = make_route(entry, &last);
++      if (!route)
++        continue;
++      std::string receipt;
++      const std::string packet = stem::seal(*route, {}, nullptr, &receipt);
++      if (packet.empty())
++        return;
++      const bool sent = m_call.deliver(entry, stem::get_key_id(route->front().key), packet);
++      if (!sent)
++      {
++        const std::vector<address> now = m_call.get_peers();
++        if (std::find(now.begin(), now.end(), entry) != now.end())
++          on_decoy_result(entry, false); // refusing is no better than dropping
++        return;
++      }
++      after(m_config.decoy_wait, [this, entry, last, receipt] {
++        const auto arrived = m_call.has_arrived(last, receipt);
++        if (!arrived)
++          return;
++        on_decoy_result(entry, *arrived);
++        check_entry();
++      });
++      return;
++    }
++  }
++
++  void onion_relay::on_decoy_result(const address& entry, const bool arrived)
++  {
++    MDEBUG("A decoy " << (arrived ? "arrived" : "was lost"));
++    const std::lock_guard<std::mutex> lock{m_lock};
++    auto& lost = m_lost[entry];
++    lost.push_back(!arrived);
++    if (m_config.tests < lost.size())
++      lost.pop_front();
++  }
++
++  bool onion_relay::has_receipt(const std::string& receipt)
++  {
++    const std::lock_guard<std::mutex> lock{m_lock};
++    return m_receipts.erase(receipt) != 0;
++  }
++
++  boost::optional<onion_relay::address> onion_relay::find_better_entry(const address& entry, const std::vector<address>& peers) const
++  {
++    std::vector<std::pair<double, address>> loss;
++    boost::optional<double> own;
++    {
++      const std::lock_guard<std::mutex> lock{m_lock};
++      for (const address& peer : peers)
++      {
++        const auto found = m_lost.find(peer);
++        if (found == m_lost.end() || found->second.size() < m_config.min_tests)
++          continue;
++        const auto& lost = found->second;
++        loss.emplace_back(double(std::count(lost.begin(), lost.end(), true)) / lost.size(), peer);
++        if (peer == entry)
++          own = loss.back().first;
++      }
++    }
++    if (!own || loss.size() < m_config.min_tested_peers)
++      return boost::none;
++    std::shuffle(loss.begin(), loss.end(), crypto::random_device{});
++    std::stable_sort(loss.begin(), loss.end(), [] (const auto& a, const auto& b) { return a.first < b.first; });
++    const double median = (loss[(loss.size() - 1) / 2].first + loss[loss.size() / 2].first) / 2;
++    if (*own <= median + m_config.max_extra_loss)
++      return boost::none;
++    // Any of the better half, not the best one: a spy can make itself look best.
++    return loss[crypto::rand_idx(loss.size() / 2)].second;
++  }
++
++  void onion_relay::check_entry()
++  {
++    m_call.with_entry([this] (const address& entry) {
++      boost::asio::post(m_io, [this, entry] {
++        const auto better = find_better_entry(entry, m_call.get_peers());
++        if (!better)
++          return;
++        {
++          const std::lock_guard<std::mutex> lock{m_lock};
++          const auto now = std::chrono::steady_clock::now();
++          if (now < m_next_replace)
++            return;
++          m_next_replace = now + m_config.replace_interval;
++        }
++        MINFO("The first hop of own txs loses more packets than other peers, using another one");
++        m_call.replace_entry(entry, *better);
++      });
++    });
++  }
++
++  void onion_relay::learn_loop()
++  {
++    std::map<address, crypto::x25519_pubkey> known;
++    {
++      const std::lock_guard<std::mutex> lock{m_lock};
++      known = m_keys;
++    }
++    after(known.size() < m_config.enough_relays ? m_config.learn_interval : 12 * m_config.learn_interval, [this] { learn_loop(); });
++    m_call.learn_key(known);
++  }
++}
+diff --git a/src/p2p/onion_relay.h b/src/p2p/onion_relay.h
+new file mode 100644
+index 000000000..cf826f0d9
+--- /dev/null
++++ b/src/p2p/onion_relay.h
+@@ -0,0 +1,139 @@
++//! \file Sends own txs through three relays, and relays packets of others. Prototype for simulations.
++
++#pragma once
++
++#include <boost/asio/io_context.hpp>
++#include <boost/optional/optional.hpp>
++#include <boost/thread/thread.hpp>
++#include <chrono>
++#include <cstdint>
++#include <deque>
++#include <functional>
++#include <map>
++#include <mutex>
++#include <set>
++#include <string>
++#include <vector>
++
++#include "crypto/hash.h"
++#include "net/net_utils_base.h"
++#include "net/onion_stem.h"
++
++namespace nodetool
++{
++  class onion_relay
++  {
++  public:
++    using address = epee::net_utils::network_address;
++
++    //! What the relay needs from the node. Called from the relay's own threads, so all of these may block.
++    struct callbacks
++    {
++      //! Send `packet` over an existing or a new connection, but only if that node announces the key.
++      std::function<bool(const address&, const net::onion_stem::key_id&, const std::string& packet)> deliver;
++      //! Call the argument with the peer that is the first hop of this node's own txs, if there is one.
++      std::function<void(std::function<void(const address&)>)> with_entry;
++      std::function<void(const address& old, const address& peer)> replace_entry;
++      std::function<std::vector<address>()> get_peers;        //!< synchronized outgoing peers, possible first hops
++      std::function<boost::optional<bool>(const address&, const std::string& receipt)> has_arrived; //!< ask a peer, none if it did not answer
++      std::function<bool(const address&)> is_known_address;   //!< in this node's own peer lists
++      std::function<void(const std::string& tx)> on_exit_tx;  //!< this node is the exit
++      std::function<bool(const crypto::hash&)> is_public;     //!< the tx was seen in the fluff phase or in a block
++      std::function<void(const std::string& tx, const crypto::hash&)> give_up; //!< use plain Dandelion++
++      std::function<void(const std::map<address, crypto::x25519_pubkey>& known)> learn_key; //!< handshake with one more node
++    };
++
++    struct settings
++    {
++      std::chrono::milliseconds exit_delay{10000};    //!< average
++      std::chrono::milliseconds beat_window{120000};  //!< one packet to the first hop at a random moment in each, 0 for none
++      std::chrono::milliseconds test_window{120000};  //!< the same for decoys through the other peers, to compare them
++      std::chrono::milliseconds relay_delay{10000};   //!< average wait of every relay before passing a packet on
++      std::chrono::milliseconds max_relay_delay{60000};
++      std::chrono::milliseconds decoy_wait{180000};   //!< before asking whether it arrived
++      std::chrono::milliseconds replace_interval{std::chrono::hours{7 * 24}}; //!< at most one new first hop in this time
++      std::size_t tests = 40;                         //!< the last ones that count, per peer
++      std::size_t min_tests = 20;                     //!< no verdict about a peer before this many
++      std::size_t min_tested_peers = 5;
++      double max_extra_loss = 0.3;                    //!< more lost than through the median peer
++      std::chrono::milliseconds retry_min{180000};
++      std::chrono::milliseconds retry_extra{15000};   //!< average, on top of `retry_min`
++      std::chrono::milliseconds learn_interval{5000}; //!< 0 for never
++      unsigned tries = 4;
++      std::size_t min_relays = 20;
++      std::size_t enough_relays = 200;                //!< learn slower from here
++      unsigned threads = 4;
++    };
++
++    onion_relay(callbacks call, settings config);
++    ~onion_relay();
++
++    onion_relay(const onion_relay&) = delete;
++    onion_relay& operator=(const onion_relay&) = delete;
++
++    void start();
++    void request_stop();
++    void stop(); //!< also waits for the threads
++
++    const crypto::x25519_pubkey& key() const noexcept { return m_self.key; }
++
++    //! `key` came directly from the node at `where`, in a connection that this node opened
++    void on_key(const address& where, const crypto::x25519_pubkey& key);
++    boost::optional<net::onion_stem::key_id> get_key_id(const address& where) const;
++
++    void on_packet(std::string packet);
++
++    //! \return False if there are not enough relays. Then the caller has to send it.
++    bool send(std::string tx, const crypto::hash& id);
++
++    //! \return True once if a decoy with this receipt ended here
++    bool has_receipt(const std::string& receipt);
++
++    //! \return The peer to use instead of `entry`, if `entry` loses clearly more decoys than this node's typical peer.
++    boost::optional<address> find_better_entry(const address& entry, const std::vector<address>& peers) const;
++    void on_decoy_result(const address& entry, bool arrived);
++
++    static net::onion_stem::address pack(const address& where);
++    static boost::optional<address> unpack(const net::onion_stem::address& where);
++
++  private:
++    struct pending
++    {
++      std::string tx;
++      unsigned tries;
++    };
++
++    void after(std::chrono::milliseconds delay, std::function<void()> todo);
++    boost::optional<std::array<net::onion_stem::relay, net::onion_stem::hops>> make_route(const address& entry, const address* last = nullptr) const;
++    void send_through(const address& entry, const std::string& tx);
++    void check_tx(const crypto::hash& id);
++    //! Call `todo` at a random moment in every `window`. The moment does not depend on what there is to send.
++    void every(std::chrono::milliseconds window, std::function<void()> todo);
++    void beat();
++    void beat_through(const address& entry);
++    void open(const std::string& packet);
++    void send_test();
++    void send_decoy(const address& entry, std::vector<address> peers);
++    void check_entry();
++    void learn_loop();
++
++    const callbacks m_call;
++    const settings m_config;
++    const net::onion_stem::keypair m_self;
++
++    boost::asio::io_context m_io;
++    std::vector<boost::thread> m_threads;
++    std::atomic<bool> m_stopping;
++
++    mutable std::mutex m_lock; //!< for everything below, never held during a callback
++    std::map<address, crypto::x25519_pubkey> m_keys;
++    std::map<crypto::hash, pending> m_pending;
++    std::deque<crypto::hash> m_queue;               //!< waiting for a beat
++    std::set<std::string> m_seen;
++    std::deque<std::string> m_seen_order;
++    std::set<std::string> m_receipts;
++    std::deque<std::string> m_receipts_order;
++    std::map<address, std::deque<bool>> m_lost;     //!< per first hop, oldest first
++    std::chrono::steady_clock::time_point m_next_replace;
++  };
++}
+diff --git a/src/p2p/p2p_protocol_defs.h b/src/p2p/p2p_protocol_defs.h
+index cc0c6cf5b..693fe9522 100644
+--- a/src/p2p/p2p_protocol_defs.h
++++ b/src/p2p/p2p_protocol_defs.h
+@@ -154,6 +154,7 @@ namespace nodetool
+     uint32_t rpc_credits_per_hash;
+     peerid_type peer_id;
+     uint32_t support_flags;
++    std::string onion_key; //!< X25519 key of a node that relays onion packets. Only in handshake responses.
+ 
+     BEGIN_KV_SERIALIZE_MAP()
+       KV_SERIALIZE_VAL_POD_AS_BLOB(network_id)
+@@ -162,6 +163,7 @@ namespace nodetool
+       KV_SERIALIZE_OPT(rpc_port, (uint16_t)(0))
+       KV_SERIALIZE_OPT(rpc_credits_per_hash, (uint32_t)0)
+       KV_SERIALIZE_OPT(support_flags, (uint32_t)0)
++      KV_SERIALIZE_OPT(onion_key, std::string{})
+     END_KV_SERIALIZE_MAP()
+   };
+   
+@@ -272,6 +274,74 @@ namespace nodetool
+   };
+ 
+   
++  //! Asks for `node_data.onion_key` without a handshake, which would make the caller a peer.
++  struct COMMAND_ONION_KEY
++  {
++    const static int ID = P2P_COMMANDS_POOL_BASE + 9;
++
++    struct request_t
++    {
++      BEGIN_KV_SERIALIZE_MAP()
++      END_KV_SERIALIZE_MAP()
++    };
++    typedef epee::misc_utils::struct_init<request_t> request;
++
++    struct response_t
++    {
++      std::string onion_key;
++      BEGIN_KV_SERIALIZE_MAP()
++        KV_SERIALIZE(onion_key)
++      END_KV_SERIALIZE_MAP()
++    };
++    typedef epee::misc_utils::struct_init<response_t> response;
++  };
++
++  //! Asks the last relay of a decoy whether it arrived. This is how a node finds first hops that drop packets.
++  struct COMMAND_ONION_RECEIPT
++  {
++    const static int ID = P2P_COMMANDS_POOL_BASE + 10;
++
++    struct request_t
++    {
++      std::string receipt;
++      BEGIN_KV_SERIALIZE_MAP()
++        KV_SERIALIZE(receipt)
++      END_KV_SERIALIZE_MAP()
++    };
++    typedef epee::misc_utils::struct_init<request_t> request;
++
++    struct response_t
++    {
++      bool arrived;
++      BEGIN_KV_SERIALIZE_MAP()
++        KV_SERIALIZE(arrived)
++      END_KV_SERIALIZE_MAP()
++    };
++    typedef epee::misc_utils::struct_init<response_t> response;
++  };
++
++  //! A packet for `node_data.onion_key`. The answer only says that it arrived.
++  struct COMMAND_ONION_PACKET
++  {
++    const static int ID = P2P_COMMANDS_POOL_BASE + 8;
++
++    struct request_t
++    {
++      std::string packet;
++      BEGIN_KV_SERIALIZE_MAP()
++        KV_SERIALIZE(packet)
++      END_KV_SERIALIZE_MAP()
++    };
++    typedef epee::misc_utils::struct_init<request_t> request;
++
++    struct response_t
++    {
++      BEGIN_KV_SERIALIZE_MAP()
++      END_KV_SERIALIZE_MAP()
++    };
++    typedef epee::misc_utils::struct_init<response_t> response;
++  };
++
+   /************************************************************************/
+   /*                                                                      */
+   /************************************************************************/
+diff --git a/tests/unit_tests/CMakeLists.txt b/tests/unit_tests/CMakeLists.txt
+index 512a60630..c0da5173d 100644
+--- a/tests/unit_tests/CMakeLists.txt
++++ b/tests/unit_tests/CMakeLists.txt
+@@ -62,6 +62,7 @@ set(unit_tests_sources
+   http.cpp
+   keccak.cpp
+   levin.cpp
++  onion_stem.cpp
+   logging.cpp
+   long_term_block_weight.cpp
+   license.cpp
+diff --git a/tests/unit_tests/levin.cpp b/tests/unit_tests/levin.cpp
+index b2acaa76d..a10ae435e 100644
+--- a/tests/unit_tests/levin.cpp
++++ b/tests/unit_tests/levin.cpp
+@@ -191,13 +191,13 @@ namespace
+         }
+ 
+     public:
+-        test_connection(boost::asio::io_context& io_service, cryptonote::levin::connections& connections, boost::uuids::random_generator& random_generator, const bool is_incoming)
++        test_connection(boost::asio::io_context& io_service, cryptonote::levin::connections& connections, boost::uuids::random_generator& random_generator, const bool is_incoming, epee::net_utils::network_address address = {})
+           : epee::net_utils::service_endpoint<epee::levin::async_protocol_handler<cryptonote::levin::detail::p2p_context>>(connections),
+             io_service_(io_service),
+             send_queue_()
+         {
+             using base_type = epee::net_utils::connection_context_base;
+-            static_cast<base_type&>(context) = base_type{random_generator(), {}, is_incoming, false};
++            static_cast<base_type&>(context) = base_type{random_generator(), std::move(address), is_incoming, false};
+             context.m_state = cryptonote::cryptonote_connection_context::state_normal;
+         }
+ 
+@@ -369,14 +369,21 @@ namespace
+ 
+         cryptonote::levin::connections& get_connections() noexcept { return *connections_; }
+ 
+-        void add_connection(const bool is_incoming)
++        void add_connection(const bool is_incoming, epee::net_utils::network_address address = {})
+         {
+-            contexts_.emplace_back(std::make_shared<test_connection>(io_service_, *connections_, random_generator_, is_incoming));
++            contexts_.emplace_back(std::make_shared<test_connection>(io_service_, *connections_, random_generator_, is_incoming, std::move(address)));
+             connections_->after_init_connection(contexts_.back());
+             EXPECT_TRUE(connection_ids_.emplace(contexts_.back()->get_id()).second);
+             EXPECT_EQ(connection_ids_.size(), connections_->get_connections_count());
+         }
+ 
++        void remove_connection(const std::size_t index)
++        {
++            connection_ids_.erase(contexts_.at(index)->get_id());
++            contexts_.erase(contexts_.begin() + index);
++            EXPECT_EQ(connection_ids_.size(), connections_->get_connections_count());
++        }
++
+         std::shared_ptr<cryptonote::levin::notify> make_notifier(const std::size_t noise_size, bool is_public, bool pad_txs)
+         {
+             epee::byte_slice noise = nullptr;
+@@ -2177,6 +2184,75 @@ TEST_F(levin_notify, stem_mappings)
+     EXPECT_EQ(CRYPTONOTE_DANDELIONPP_STEMS, used.size());
+ }
+ 
++TEST_F(levin_notify, own_stem_is_kept)
++{
++    std::shared_ptr<cryptonote::levin::notify> notifier_ptr = make_notifier(0, true, false);
++    auto &notifier = *notifier_ptr;
++
++    const auto address = [](const unsigned i) { return epee::net_utils::network_address{epee::net_utils::ipv4_network_address{i + 1, 18080}}; };
++    for (unsigned i = 0; i < 12; ++i)
++        add_connection(false, address(i));
++    add_connection(true, address(50));
++    io_service_.poll();
++
++    const std::vector<cryptonote::blobdata> txs{cryptonote::blobdata(100, 'e')};
++    // returns the index of the only connection that got the tx
++    const auto send = [&]
++    {
++        EXPECT_TRUE(notifier.send_txs(txs, mock_tx_hashes(1), boost::uuids::nil_uuid(), cryptonote::relay_method::local));
++        io_service_.restart();
++        EXPECT_LT(0u, io_service_.poll());
++        EXPECT_EQ(txs, events_.take_relayed(cryptonote::relay_method::stem));
++        std::size_t used = contexts_.size();
++        for (std::size_t i = 0; i < contexts_.size(); ++i)
++        {
++            if (contexts_[i]->process_send_queue())
++            {
++                EXPECT_EQ(contexts_.size(), used);
++                used = i;
++            }
++        }
++        EXPECT_FALSE(receiver_.get_notification<cryptonote::NOTIFY_NEW_TRANSACTIONS>().second.dandelionpp_fluff);
++        return used;
++    };
++    const auto new_epoch = [&]
++    {
++        notifier.run_epoch();
++        io_service_.restart();
++        io_service_.poll();
++    };
++
++    const std::size_t first = send();
++    ASSERT_GT(12u, first);
++    for (unsigned i = 0; i < 30; ++i)
++    {
++        new_epoch();
++        ASSERT_EQ(first, send());
++    }
++
++    // the peer goes away, so another one is used and then kept
++    remove_connection(first);
++    const std::size_t second = send();
++    ASSERT_GT(11u, second);
++    for (unsigned i = 0; i < 30; ++i)
++    {
++        new_epoch();
++        ASSERT_EQ(second, send());
++    }
++
++    // the first one is back
++    add_connection(false, address(first));
++    EXPECT_EQ(contexts_.size() - 1, send());
++
++    // replaced on purpose, so it is not used again
++    notifier.replace_own_stem(address(first), address(first == 0 ? 1 : 0));
++    for (unsigned i = 0; i < 30; ++i)
++    {
++        ASSERT_EQ(0u, send());
++        new_epoch();
++    }
++}
++
+ TEST_F(levin_notify, fluff_multiple)
+ {
+     static constexpr const unsigned test_connections_count = (CRYPTONOTE_DANDELIONPP_STEMS + 1) * 2;
+diff --git a/tests/unit_tests/node_server.cpp b/tests/unit_tests/node_server.cpp
+index 4a4ac2f38..e0a49a2f6 100644
+--- a/tests/unit_tests/node_server.cpp
++++ b/tests/unit_tests/node_server.cpp
+@@ -2306,6 +2306,9 @@ TEST(node_server, race_condition)
+   using options_description_t = boost::program_options::options_description;
+   using worker_t = std::thread;
+   struct protocol_t {
++    void on_onion_tx(const cryptonote::blobdata&) {}
++    bool is_tx_done(const crypto::hash&) const { return true; }
++    void on_onion_sent(const cryptonote::blobdata&) {}
+   private:
+     using p2p_endpoint_t = nodetool::i_p2p_endpoint<context_t>;
+     using lock_t = std::mutex;
+diff --git a/tests/unit_tests/onion_stem.cpp b/tests/unit_tests/onion_stem.cpp
+new file mode 100644
+index 000000000..0cb9902f7
+--- /dev/null
++++ b/tests/unit_tests/onion_stem.cpp
+@@ -0,0 +1,316 @@
++#include <gtest/gtest.h>
++
++#include <atomic>
++#include <cstring>
++#include <map>
++#include <memory>
++
++#include "crypto/blake2b.h"
++#include "net/onion_stem.h"
++#include "p2p/onion_relay.h"
++#include "string_tools.h"
++
++namespace
++{
++  namespace stem = net::onion_stem;
++  using address = epee::net_utils::network_address;
++
++  std::uint64_t random_calls = 0;
++
++  // the same made-up bytes as in the reference code
++  void test_random(const std::size_t size, std::uint8_t* out)
++  {
++    ++random_calls;
++    std::string all;
++    for (std::uint64_t i = 0; all.size() < size; ++i)
++    {
++      const std::uint64_t in[2] = {random_calls, i};
++      char block[64];
++      blake2b(block, sizeof(block), in, sizeof(in), nullptr, 0);
++      all.append(block, sizeof(block));
++    }
++    std::memcpy(out, all.data(), size);
++  }
++
++  std::string hash_hex(const std::string& data)
++  {
++    std::string out(32, '\0');
++    blake2b(&out[0], out.size(), data.data(), data.size(), nullptr, 0);
++    return epee::string_tools::buff_to_hex_nodelimer(out);
++  }
++
++  address make_address(const unsigned i) { return address{epee::net_utils::ipv4_network_address{1 + i * 0x101, 18080}}; } // each in its own /16
++
++  std::vector<address> first_hops()
++  {
++    std::vector<address> out;
++    for (unsigned i = 1; i < 9; ++i)
++      out.push_back(make_address(i));
++    return out;
++  }
++
++  // Nodes that pass packets to each other directly. Node 0 is the sender.
++  struct test_network
++  {
++    std::vector<std::unique_ptr<nodetool::onion_relay>> nodes;
++    std::map<address, unsigned> index;
++    std::vector<std::atomic<unsigned>> delivered;
++    std::atomic<bool> drop{false};
++    std::atomic<unsigned> dropper{0}; // drops all it gets, 0 for none
++    std::atomic<unsigned> entry{1}, replaced{0};
++    std::atomic<unsigned> exits{0}, given_up{0};
++    std::atomic<bool> is_public{false};
++    std::mutex lock;
++    std::string exit_tx;
++
++    explicit test_network(const unsigned count, nodetool::onion_relay::settings config)
++      : delivered(count)
++    {
++      for (unsigned i = 0; i < count; ++i)
++        index[make_address(i)] = i;
++      for (unsigned i = 0; i < count; ++i)
++      {
++        nodetool::onion_relay::callbacks call;
++        call.deliver = [this] (const address& to, const stem::key_id& key, const std::string& packet) {
++          const unsigned n = index.at(to);
++          if (stem::get_key_id(nodes[n]->key()) != key)
++            return false;
++          ++delivered[n];
++          if (!drop && (!dropper || dropper != n))
++            nodes[n]->on_packet(packet);
++          return true;
++        };
++        call.with_entry = [this] (std::function<void(const address&)> f) { f(make_address(entry)); };
++        call.replace_entry = [this] (const address& old, const address& peer) {
++          EXPECT_EQ(make_address(entry), old);
++          entry = index.at(peer);
++          ++replaced;
++        };
++        call.get_peers = [] { return first_hops(); };
++        call.has_arrived = [this] (const address& peer, const std::string& receipt) -> boost::optional<bool> {
++          return nodes[index.at(peer)]->has_receipt(receipt);
++        };
++        call.is_known_address = [this] (const address& a) { return index.count(a) != 0; };
++        call.on_exit_tx = [this] (const std::string& tx) {
++          const std::lock_guard<std::mutex> guard{lock};
++          exit_tx = tx;
++          is_public = true;
++          ++exits;
++        };
++        call.is_public = [this] (const crypto::hash&) { return bool(is_public); };
++        call.give_up = [this] (const std::string&, const crypto::hash&) { ++given_up; };
++        call.learn_key = [] (const std::map<address, crypto::x25519_pubkey>&) {};
++        nodes.push_back(std::make_unique<nodetool::onion_relay>(call, config));
++        config.beat_window = config.test_window = std::chrono::milliseconds{0}; // only the sender has beats
++      }
++      for (unsigned i = 1; i < count; ++i) // the sender is no relay
++        for (auto& node : nodes)
++          node->on_key(make_address(i), nodes[i]->key());
++      for (auto& node : nodes)
++        node->start();
++    }
++
++    ~test_network() { for (auto& node : nodes) node->request_stop(); for (auto& node : nodes) node->stop(); }
++  };
++
++  nodetool::onion_relay::settings fast()
++  {
++    nodetool::onion_relay::settings out;
++    out.exit_delay = out.retry_extra = std::chrono::milliseconds{10};
++    out.retry_min = std::chrono::milliseconds{100};
++    out.beat_window = std::chrono::milliseconds{20};
++    out.relay_delay = std::chrono::milliseconds{5};
++    out.test_window = out.learn_interval = std::chrono::milliseconds{0};
++    out.min_relays = 5;
++    out.threads = 1;
++    return out;
++  }
++
++  template<typename F>
++  bool wait_for(F f)
++  {
++    for (unsigned i = 0; i < 500 && !f(); ++i)
++      boost::this_thread::sleep_for(boost::chrono::milliseconds{10});
++    return f();
++  }
++}
++
++TEST(onion_stem, packets)
++{
++  const std::pair<std::string, const char*> tests[] = {
++    {"", "4c20474adf27724b168750bf7877d9464cb771631703eff1f8f29a1da4964e13"},
++    {"x", "5fc24d1a61dc80800a14c5e5d43901d5608d4cd6137d16d7b2ced43c990d6d56"},
++    {std::string(2000, 'y'), "052116a6476842e13a69b4989ada79cde0e771fb489242b55f4f502d730ee416"},
++    {std::string(stem::max_tx_size, 'z'), "537665adc34928cf8393730b4b808300ca783a0a63e4452922b764fbaad28678"}
++  };
++  for (const auto& test : tests)
++  {
++    random_calls = 0;
++    std::array<stem::keypair, stem::hops> keys;
++    std::array<stem::relay, stem::hops> route;
++    for (auto& key : keys)
++    {
++      test_random(32, key.secret.data);
++      key.secret.data[0] &= 248; key.secret.data[31] &= 127; key.secret.data[31] |= 64;
++      crypto::x25519_scmul_base_unclamped(key.secret, key.key);
++    }
++    for (unsigned i = 0; i < stem::hops; ++i)
++    {
++      route[i].where.fill(i + 1);
++      route[i].key = keys[i].key;
++    }
++    const auto id = stem::get_key_id(route[0].key);
++    EXPECT_EQ("773c702135432fb6", epee::string_tools::buff_to_hex_nodelimer(std::string(id.begin(), id.end())));
++
++    std::string receipt;
++    std::string packet = stem::seal(route, epee::strspan<std::uint8_t>(test.first), test_random, &receipt);
++    EXPECT_EQ(test.second, hash_hex(packet));
++
++    for (unsigned i = 0; i < stem::hops; ++i)
++    {
++      stem::opened opened;
++      ASSERT_EQ(stem::packet_size, packet.size());
++      for (const std::size_t at : {std::size_t(0), std::size_t(40), std::size_t(48), std::size_t(200), stem::packet_size - 1})
++      {
++        std::string changed = packet;
++        changed[at] ^= 1;
++        EXPECT_FALSE(stem::open(keys[i], changed, opened)) << at;
++      }
++      EXPECT_FALSE(stem::open(keys[(i + 1) % stem::hops], packet, opened));
++      EXPECT_FALSE(stem::open(keys[i], packet.substr(1), opened));
++      ASSERT_TRUE(stem::open(keys[i], packet, opened));
++      if (i + 1 < stem::hops)
++      {
++        ASSERT_EQ(stem::type::relay, opened.kind);
++        EXPECT_EQ(route[i + 1].where, opened.next);
++        EXPECT_EQ(stem::get_key_id(route[i + 1].key), opened.next_key);
++      }
++      else
++      {
++        EXPECT_EQ(test.first.empty() ? stem::type::decoy : stem::type::exit, opened.kind);
++        EXPECT_EQ(test.first.empty() ? receipt : test.first, opened.data);
++        EXPECT_EQ(test.first.empty() ? stem::receipt_size : 0u, receipt.size());
++      }
++      packet = opened.data;
++    }
++  }
++  std::array<stem::relay, stem::hops> route{};
++  EXPECT_TRUE(stem::seal(route, epee::strspan<std::uint8_t>(std::string(stem::max_tx_size + 1, 'z'))).empty());
++}
++
++TEST(onion_stem, addresses)
++{
++  const address v4{epee::net_utils::ipv4_network_address{0x04030201, 18080}};
++  const address v6{epee::net_utils::ipv6_network_address{boost::asio::ip::make_address_v6("2001:db8::5"), 28080}};
++  for (const auto& a : {v4, v6})
++  {
++    const auto back = nodetool::onion_relay::unpack(nodetool::onion_relay::pack(a));
++    ASSERT_TRUE(bool(back));
++    EXPECT_EQ(a, *back);
++  }
++  EXPECT_FALSE(bool(nodetool::onion_relay::unpack({})));
++}
++
++TEST(onion_stem, tx_reaches_exit)
++{
++  test_network network{12, fast()};
++  const std::string tx(3000, 't');
++  ASSERT_TRUE(network.nodes[0]->send(tx, crypto::hash{{1}}));
++  ASSERT_TRUE(wait_for([&] { return network.exits == 1; }));
++  EXPECT_EQ(tx, network.exit_tx);
++  EXPECT_LE(1u, network.delivered[1]); // the entry
++  EXPECT_EQ(0u, network.delivered[0]);
++  boost::this_thread::sleep_for(boost::chrono::milliseconds{400}); // it is public, so no second try
++  EXPECT_EQ(1u, network.exits);
++  EXPECT_EQ(0u, network.given_up);
++}
++
++TEST(onion_stem, dropped_tx_falls_back)
++{
++  test_network network{12, fast()};
++  network.drop = true;
++  ASSERT_TRUE(network.nodes[0]->send("tx", crypto::hash{{1}}));
++  ASSERT_TRUE(network.nodes[0]->send("tx", crypto::hash{{1}})); // already on its way
++  ASSERT_TRUE(wait_for([&] { return network.given_up == 1; }));
++  EXPECT_LE(4u, network.delivered[1]);
++  EXPECT_EQ(0u, network.exits);
++}
++
++// The first hop gets one packet in every window, whether there are txs to send or not.
++TEST(onion_stem, txs_do_not_change_beats)
++{
++  for (const unsigned txs : {0u, 1u, 5u})
++  {
++    auto config = fast();
++    config.beat_window = std::chrono::milliseconds{200};
++    config.retry_min = std::chrono::milliseconds{60000};
++    test_network network{12, config};
++    for (unsigned i = 0; i < txs; ++i)
++      ASSERT_TRUE(network.nodes[0]->send("tx" + std::to_string(i), crypto::hash{{char(i + 1)}}));
++    boost::this_thread::sleep_for(boost::chrono::milliseconds{2000});
++    EXPECT_LE(9u, network.delivered[1]);
++    EXPECT_GE(11u, network.delivered[1]);
++    EXPECT_EQ(txs, network.exits);
++  }
++}
++
++TEST(onion_stem, too_few_relays)
++{
++  test_network network{4, fast()};
++  EXPECT_FALSE(network.nodes[0]->send("tx", crypto::hash{{1}}));
++}
++
++TEST(onion_stem, dropping_entry_is_replaced)
++{
++  const auto run = [] (const unsigned dropper) {
++    auto config = fast();
++    config.beat_window = std::chrono::milliseconds{20};
++    config.test_window = std::chrono::milliseconds{3};
++    config.decoy_wait = std::chrono::milliseconds{100};
++    test_network network{14, config};
++    network.dropper = dropper;
++    if (dropper)
++      EXPECT_TRUE(wait_for([&] { return network.replaced == 1; }));
++    else
++      boost::this_thread::sleep_for(boost::chrono::seconds{3});
++    boost::this_thread::sleep_for(boost::chrono::milliseconds{500}); // only one replacement in a week
++    EXPECT_EQ(dropper ? 1u : 0u, network.replaced);
++    EXPECT_EQ(dropper == 0, network.entry == 1u);
++  };
++  run(1);
++  run(0);
++}
++
++TEST(onion_stem, better_entry)
++{
++  const auto peers = first_hops();
++  // lost[i] of 40 decoys through peer i did not arrive
++  const auto find = [&] (const std::vector<unsigned>& lost, const unsigned tests = 40) {
++    nodetool::onion_relay relay{{}, {}};
++    for (unsigned i = 0; i < lost.size(); ++i)
++      for (unsigned j = 0; j < tests; ++j)
++        relay.on_decoy_result(peers[i], lost[i] * tests <= j * 40);
++    return relay.find_better_entry(peers[0], peers);
++  };
++  EXPECT_FALSE(bool(find({0, 0, 0, 0, 0, 0, 0, 0})));
++  EXPECT_FALSE(bool(find({12, 4, 4, 4, 4, 4, 4, 4})));
++  // other relays drop a lot, to make an honest first hop look bad: all peers lose as much
++  EXPECT_FALSE(bool(find({30, 28, 32, 26, 30, 0, 0, 29})));
++  EXPECT_FALSE(bool(find({40, 0, 0, 0, 0, 0, 0, 0}, 19)));  // too few tests
++  EXPECT_FALSE(bool(find({40, 0, 0, 0})));                  // too few peers to compare with
++  for (unsigned i = 0; i < 50; ++i)
++  {
++    const auto better = find({30, 4, 4, 4, 38, 38, 4, 4});
++    ASSERT_TRUE(bool(better));
++    EXPECT_NE(peers[0], *better);
++    EXPECT_NE(peers[4], *better);
++    EXPECT_NE(peers[5], *better);
++  }
++}
++
++TEST(onion_stem, unknown_receipt)
++{
++  nodetool::onion_relay relay{{}, {}};
++  const std::string receipt(stem::receipt_size, 'r');
++  EXPECT_FALSE(relay.has_receipt(receipt));
++}

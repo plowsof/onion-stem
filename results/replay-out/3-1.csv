@@ -1,0 +1,60 @@
+3,59% unreachable,5,0,Dandelion++,4.8048,2.4065,739.8465,29.6202
+3,59% unreachable,5,0,Dandelion++, fixed peers,7.7222,2.0204,231.2542,2.5510
+3,59% unreachable,5,0,onion + Dandelion++,2.5926,0.3704,898.2111,23.1012
+3,59% unreachable,5,0,onion alone,2.5926,0.0000,902.8764,23.1012
+3,59% unreachable,5,0,onion + Dandelion++, no decoys,4.0741,0.3704,975.5423,34.0279
+3,59% unreachable,5,0,onion + Dandelion++, spies drop,5.5556,0.3704,876.2785,43.5370
+3,59% unreachable,5,1,Dandelion++,5.8794,3.2799,727.5022,35.6325
+3,59% unreachable,5,1,Dandelion++, fixed peers,9.6438,3.4082,235.4575,6.6327
+3,59% unreachable,5,1,onion + Dandelion++,3.7037,0.0000,853.8311,31.4360
+3,59% unreachable,5,1,onion alone,2.5926,0.7407,868.1508,23.1012
+3,59% unreachable,5,1,onion + Dandelion++, no decoys,3.3333,0.3704,872.8763,28.7529
+3,59% unreachable,5,1,onion + Dandelion++, spies drop,4.4444,0.3704,879.6002,36.5313
+3,59% unreachable,10,0,Dandelion++,10.7170,6.2294,631.5495,58.2483
+3,59% unreachable,10,0,Dandelion++, fixed peers,13.7075,5.6621,135.5627,9.6976
+3,59% unreachable,10,0,onion + Dandelion++,3.3333,0.3704,753.2871,28.7529
+3,59% unreachable,10,0,onion alone,4.0741,0.3704,762.9486,34.0279
+3,59% unreachable,10,0,onion + Dandelion++, no decoys,6.6667,0.3704,767.7759,49.8388
+3,59% unreachable,10,0,onion + Dandelion++, spies drop,5.1852,1.1111,756.6117,41.2832
+3,59% unreachable,10,1,Dandelion++,10.7113,6.3168,633.0153,58.6187
+3,59% unreachable,10,1,Dandelion++, fixed peers,14.4149,7.0594,147.8791,11.8874
+3,59% unreachable,10,1,onion + Dandelion++,4.4444,1.1111,755.1354,36.5313
+3,59% unreachable,10,1,onion alone,4.0741,1.4815,748.6448,34.0279
+3,59% unreachable,10,1,onion + Dandelion++, no decoys,8.8889,0.3704,706.4068,60.5803
+3,59% unreachable,10,1,onion + Dandelion++, spies drop,4.8148,1.4815,753.2442,38.9489
+3,59% unreachable,20,0,Dandelion++,20.0998,12.6676,390.1748,83.1758
+3,59% unreachable,20,0,Dandelion++, fixed peers,21.8694,11.7301,67.7114,19.1513
+3,59% unreachable,20,0,onion + Dandelion++,7.7778,4.0741,569.6102,55.5004
+3,59% unreachable,20,0,onion alone,8.3333,2.9630,536.4182,58.1096
+3,59% unreachable,20,0,onion + Dandelion++, no decoys,15.9259,6.2963,462.0191,82.3550
+3,59% unreachable,20,0,onion + Dandelion++, spies drop,8.8889,4.0741,551.6069,60.5803
+3,59% unreachable,20,1,Dandelion++,21.5857,13.7889,363.1898,85.3673
+3,59% unreachable,20,1,Dandelion++, fixed peers,24.8760,14.6137,59.3309,23.7214
+3,59% unreachable,20,1,onion + Dandelion++,9.8148,5.9259,526.1539,64.4080
+3,59% unreachable,20,1,onion alone,8.8889,5.9259,544.3996,60.5803
+3,59% unreachable,20,1,onion + Dandelion++, no decoys,14.8148,4.8148,328.5902,79.8794
+3,59% unreachable,20,1,onion + Dandelion++, spies drop,14.4444,7.0370,527.3848,78.9873
+3,59% unreachable,36,0,Dandelion++,36.0424,24.7836,166.6590,97.1408
+3,59% unreachable,36,0,Dandelion++, fixed peers,39.5104,26.1430,18.4995,33.8804
+3,59% unreachable,36,0,onion + Dandelion++,18.5185,11.4815,315.3000,87.1000
+3,59% unreachable,36,0,onion alone,25.9259,21.1111,150.0185,95.0265
+3,59% unreachable,36,0,onion + Dandelion++, no decoys,26.1111,13.3333,129.6555,95.1494
+3,59% unreachable,36,0,onion + Dandelion++, spies drop,35.5556,22.9630,284.1386,98.7645
+3,59% unreachable,36,1,Dandelion++,34.9953,23.9028,178.7126,96.7132
+3,59% unreachable,36,1,Dandelion++, fixed peers,37.3136,23.4818,15.0316,33.6460
+3,59% unreachable,36,1,onion + Dandelion++,19.2593,12.2222,315.6439,88.2259
+3,59% unreachable,36,1,onion alone,23.1481,18.1481,169.4451,92.8131
+3,59% unreachable,36,1,onion + Dandelion++, no decoys,28.4877,17.4074,108.5032,96.5021
+3,59% unreachable,36,1,onion + Dandelion++, spies drop,29.6296,20.7407,311.0540,97.0222
+3,59% unreachable,49,0,Dandelion++,46.5896,33.5666,84.2525,99.2901
+3,59% unreachable,49,0,Dandelion++, fixed peers,49.2484,35.0062,7.5801,44.9438
+3,59% unreachable,49,0,onion + Dandelion++,35.1852,27.4074,70.3726,98.6916
+3,59% unreachable,49,0,onion alone,34.0741,28.5185,70.4243,98.4492
+3,59% unreachable,49,0,onion + Dandelion++, no decoys,44.0123,30.7407,44.6948,99.6974
+3,59% unreachable,49,0,onion + Dandelion++, spies drop,53.3333,41.4815,59.3120,99.9510
+3,59% unreachable,49,1,Dandelion++,48.7801,35.6436,78.6405,99.5081
+3,59% unreachable,49,1,Dandelion++, fixed peers,48.6299,34.2447,8.0961,46.8165
+3,59% unreachable,49,1,onion + Dandelion++,32.7778,22.9630,88.9066,98.1158
+3,59% unreachable,49,1,onion alone,38.3333,32.2222,48.5278,99.2047
+3,59% unreachable,49,1,onion + Dandelion++, no decoys,43.4568,32.2222,37.7205,99.6660
+3,59% unreachable,49,1,onion + Dandelion++, spies drop,55.5556,40.0000,39.0291,99.9699

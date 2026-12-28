@@ -1,0 +1,9 @@
+0.14 3 relays, wait 10 named 1.5% sure 0.3% all relays spies 0.3%
+0.14 4 relays, wait 10 named 0.6% sure 0.1% all relays spies 0.1%
+0.14 5 relays, wait 10 named 0.1% sure 0.0% all relays spies 0.0%
+0.35 3 relays, wait 10 named 8.5% sure 4.1% all relays spies 4.1%
+0.35 4 relays, wait 10 named 4.9% sure 1.7% all relays spies 1.7%
+0.35 5 relays, wait 10 named 1.6% sure 0.6% all relays spies 0.6%
+0.49 3 relays, wait 10 named 19.1% sure 12.7% all relays spies 12.7%
+0.49 4 relays, wait 10 named 9.8% sure 4.9% all relays spies 4.9%
+0.49 5 relays, wait 10 named 5.9% sure 3.1% all relays spies 3.1%

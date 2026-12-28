@@ -1,0 +1,16 @@
+7,0.14,0.35,Dandelion++ now,watch,14.374,14.039,71.025
+7,0.14,0.35,fixed first peer,watch,14.680,13.823,14.079
+7,0.14,0.35,fixed first peer + onion,watch,6.000,4.667,15.000
+7,0.14,0.35,fixed first peer + onion,drop,7.833,6.000,18.333
+7,0.14,0.46,Dandelion++ now,watch,14.423,14.150,70.972
+7,0.14,0.46,fixed first peer,watch,14.848,14.111,14.352
+7,0.14,0.46,fixed first peer + onion,watch,7.000,5.333,15.000
+7,0.14,0.46,fixed first peer + onion,drop,11.000,9.333,21.667
+7,0.35,0.35,Dandelion++ now,watch,35.180,34.454,96.756
+7,0.35,0.35,fixed first peer,watch,36.810,35.384,36.060
+7,0.35,0.35,fixed first peer + onion,watch,16.556,11.833,35.000
+7,0.35,0.35,fixed first peer + onion,drop,16.167,11.833,35.000
+7,0.46,0.46,Dandelion++ now,watch,46.016,45.232,99.181
+7,0.46,0.46,fixed first peer,watch,46.673,45.259,46.020
+7,0.46,0.46,fixed first peer + onion,watch,31.168,23.667,56.683
+7,0.46,0.46,fixed first peer + onion,drop,20.000,15.500,35.000

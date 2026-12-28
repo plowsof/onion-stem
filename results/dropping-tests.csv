@@ -1,0 +1,20 @@
+0.14,0.35,3 first hops + 20 tests,6.0 (0.0),21.5 (0.5),0.0
+0.14,0.35,3 first hops, no tests,6.7 (1.0),31.1 (0.9),0.0
+0.14,0.35,now,14.1 (1.0),14.5 (0.9),0.0
+0.14,0.35,same first hop + 20 tests,6.6 (0.3),14.2 (0.3),0.0
+0.14,0.35,same first hop + 20 tests, give up on Dandelion++,6.5 (0.3),14.3 (0.3),0.0
+0.14,0.46,3 first hops + 20 tests,8.3 (0.3),27.1 (0.5),0.0
+0.14,0.46,3 first hops, no tests,11.7 (1.0),39.5 (0.9),0.0
+0.14,0.46,now,14.1 (1.0),14.5 (0.9),0.0
+0.14,0.46,same first hop + 20 tests,8.7 (0.3),15.1 (1.0),10.4
+0.14,0.46,same first hop + 20 tests, give up on Dandelion++,8.4 (0.3),14.2 (0.3),0.0
+0.35,0.35,3 first hops + 20 tests,16.5 (0.0),51.3 (0.5),0.0
+0.35,0.35,3 first hops, no tests,20.2 (1.0),65.3 (0.9),0.0
+0.35,0.35,now,35.1 (1.0),35.6 (0.9),0.0
+0.35,0.35,same first hop + 20 tests,18.7 (0.5),55.3 (1.0),19.0
+0.35,0.35,same first hop + 20 tests, give up on Dandelion++,17.6 (0.3),38.6 (1.0),19.0
+0.46,0.46,3 first hops + 20 tests,35.4 (1.0),91.3 (1.0),64.0
+0.46,0.46,3 first hops, no tests,41.3 (1.0),86.3 (0.9),0.0
+0.46,0.46,now,46.2 (1.0),46.4 (0.5),0.0
+0.46,0.46,same first hop + 20 tests,35.6 (1.0),97.5 (1.0),63.9
+0.46,0.46,same first hop + 20 tests, give up on Dandelion++,30.9 (0.5),93.9 (1.0),63.9

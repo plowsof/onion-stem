@@ -1,0 +1,12 @@
+heartbeat middle wait 0 s 1 named 28.1% sure 22.1%
+heartbeat middle wait 0 s 2 named 27.1% sure 22.2%
+heartbeat middle wait 0 s 3 named 25.9% sure 21.0%
+heartbeat middle wait 10 s 1 named 19.7% sure 11.7%
+heartbeat middle wait 10 s 2 named 17.7% sure 10.2%
+heartbeat middle wait 10 s 3 named 18.7% sure 11.1%
+random decoys middle wait 0 s 1 named 30.1% sure 23.7%
+random decoys middle wait 0 s 2 named 30.4% sure 24.2%
+random decoys middle wait 0 s 3 named 28.4% sure 22.4%
+random decoys middle wait 10 s 1 named 18.6% sure 11.1%
+random decoys middle wait 10 s 2 named 19.8% sure 12.1%
+random decoys middle wait 10 s 3 named 19.3% sure 11.9%
