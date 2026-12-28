@@ -26,6 +26,8 @@ Three kinds of test, from rough to realistic:
 | 12 | Real, 51 nodes | Does it work in the simulator? | Yes. Too small for good numbers |
 | 13 | **Real, 1,000 nodes** | **Does it hide senders?** | **Yes: 44.1% to 9.6% at 49% spies** |
 | 14 | **Real, 1,000 nodes** | **What if 14% of relays drop packets?** | **Nothing is lost, but the waits are too long** |
+| 15 | Model | What if only some nodes have upgraded? | **The first relay was a spy far too often. Rule changed** |
+| 16 | Model | Can spies push you off an honest first relay? | **Yes, easily. Rule changed** |
 
 Tests 1 to 9 used the first version, with 3 relays. Tests 7 to 10 led to the current one, with 4 relays, random waits and one packet per 2-minute window. [Proposal, section 6](proposal.md#6-analysis) has the full tables for 1 to 6.
 
@@ -115,7 +117,7 @@ Five would hide more, but every relay adds waiting, traffic and a chance to lose
 
 ## 11. Ten real nodes
 
-[`small-net.sh`](../sims/small-net.sh). `monerod` nodes on one computer, each with its own address. First version: 15 of 15 transactions arrived on the first try. Current version: 5 of 5, and 120 of 120 test packets were confirmed. The unit tests check that a transaction does not change when packets are sent, and that a dropping first hop is replaced.
+[`small-net.sh`](../sims/small-net.sh). `monerod` nodes on one computer, each with its own address. First version: 15 of 15 transactions arrived on the first try. Current version: 5 of 5, and 120 of 120 test packets were confirmed. With the new rules of tests 15 and 16: 3 of 3 on the first try. The unit tests check that a transaction does not change when packets are sent, and that a dropping first hop is replaced.
 
 ## 12. First runs in the simulator
 
@@ -146,6 +148,42 @@ Same networks 1 to 3. The droppers swallow every packet they should pass on, and
 | Named by the droppers | 5.9% | 4.2% | 6.8% |
 
 That is below Dandelion++ with as many watching spies (12.1%), but the waits are not acceptable. Runs of an hour are too short to see dropping first hops being replaced.
+
+## 15. Only some nodes have upgraded
+
+[`adoption.py`](../sims/adoption.py), [results](../results/adoption.txt). How often is the first relay a spy, if all spies have upgraded but only some honest nodes? The prototype used to leave a first peer without the onion route for one that has it.
+
+| Spies | Honest nodes upgraded | Dandelion++ | Old rule | New rule |
+|---:|---:|---:|---:|---:|
+| 14% | 10% | 14% | 59% | **14%** |
+| 14% | 50% | 14% | 24% | **14%** |
+| 49% | 10% | 49% | 91% | **49%** |
+| 49% | 50% | 49% | 66% | **49%** |
+
+So the old rule could have made early users **easier** to find than plain Dandelion++. Now a node keeps its first peer, and uses plain Dandelion++ if that peer has no onion route. This only covers the first relay. A full test with real nodes is still to do. Tests 13 and 14 ran before this change, with all nodes upgraded, where the two rules do the same.
+
+## 16. When to replace the first relay
+
+[`replacement.py`](../sims/replacement.py), [results](../results/replacement.txt). A first relay that drops packets must go. But spies can drop packets of an **honest** first relay, so that the node leaves it, maybe for a spy. For every rule the spies use the worst mix we could find of dropping as first relay, dropping only the packets of one honest first relay, and dropping everything later in the route.
+
+| Spies | Rule | Named, one transaction | Named at least once in ten | Honest first relay lost per week |
+|---:|---|---:|---:|---:|
+| 14% | Dandelion++ today | 14.0% | 78% | - |
+| 14% | Onion, old rule | 1.4% | 9% | 0.3% |
+| 14% | **Onion, new rule** | **2.4%** | **11%** | **0.0%** |
+| 35% | Dandelion++ today | 35.0% | 99% | - |
+| 35% | Onion, old rule | 35.1% | 65% | 69% |
+| 35% | **Onion, new rule** | **35.2%** | **39%** | **0.2%** |
+| 49% | Dandelion++ today | 49.0% | 100% | - |
+| 49% | Onion, old rule | 50.3% | 94% | 99% |
+| 49% | **Onion, new rule** | **50.3%** | **63%** | **1.7%** |
+
+- **The old rule let spies push nearly every node off an honest first relay** at 35% and 49%.
+- **At 35% and more, spies that drop everything cancel the gain for a single transaction.** It is then about as good as Dandelion++, up to 1.3 points worse. The onion only helps there against spies that watch.
+- **Over ten transactions it stays clearly better than Dandelion++ today,** because the first relay is kept.
+- **Dandelion++ that simply keeps its first peer is as good or better over ten transactions** at 35% (35%) and 49% (49%). So that small change is worth having on its own ([patch](../patches/fixed-first-peer.patch)).
+
+This is a model. It uses one transaction per week, and takes some rates from test 13. Smart droppers have not run against real nodes yet. Tests 13 and 14 used the old rule, but they were too short for any replacement.
 
 ## Limits of all of them
 

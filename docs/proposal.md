@@ -96,7 +96,7 @@ Two rules prevent this:
 
 ### 4.3 Choosing a route
 
-- **Entry:** one outgoing peer that supports the onion stem. The node keeps it for all its packets, also for retries. It is replaced only if test packets show that it drops them (section 4.6).
+- **Entry:** one random outgoing peer, chosen **before** checking if it supports the onion stem. The node keeps it for all its packets, also for retries. If it does not support the onion stem, the node uses plain Dandelion++ through that same peer. It must not look for another peer that does: spies upgrade first, so they would be most of those (section 7). The entry is replaced only if test packets show that it drops them (section 4.6).
 - **Middles and exit:** pick a random /24 subnet from the usable relays, then a random relay inside it. Skip the sender's current peers.
 - All four must be different nodes.
 - Addresses on the node's ban list are never used.
@@ -180,7 +180,15 @@ Every node that can send onions sends exactly one packet in every window of `T_W
 
 So sending a transaction does not change when a node sends packets, or how many. The price is a wait of about 2 minutes. Several transactions at once go out one window after another.
 
-**Finding first hops that drop packets.** Every decoy ends at another outgoing peer of the sender and carries a random number. The sender later asks that peer if the number arrived. In every window the node also sends one more test packet through one of its other peers, to compare them. It replaces its entry only if the entry loses over 30 points more than the median peer, after at least 20 tests, and at most once a week. The comparison with the median matters: without it, spies who hold later relays could make an honest entry look bad.
+**Finding first hops that drop packets.** Every decoy ends at another outgoing peer of the sender and carries a random number. The sender later asks that peer if the number arrived. In every window the node also sends one more test packet through one of its other peers, to compare them. It replaces its entry only if all of this is true:
+
+- it lost at least 80% of its last 40 test packets,
+- that is over 30 points more than the median peer,
+- the last replacement was at least a week ago.
+
+The new entry is any other outgoing peer, picked at random. Picking one with good test results would help spies, who can make themselves look good.
+
+Both limits are needed. Spies right after an honest entry know which one it was and can drop only its packets, but that alone rarely reaches 80%. Spies later in every route can drop everything, but then the median is just as bad. `replacement.py` compares the rules (test 16 in [simulations.md](simulations.md)).
 
 ### 4.7 The sender
 
@@ -493,7 +501,14 @@ With *p* = 10% and *a* = 20%, *q* is 36%, and the first version with 3 relays wo
 |---|---:|---:|---:|---:|
 | Honest nodes upgraded | 25% | 37% | 54% | 74% |
 
-So this needs two releases:
+**The entry does not have this problem.** It is chosen among all peers, not only upgraded ones, so it is a spy with chance *p* at any *a*. Until 28 December 2026 the prototype switched to an upgraded peer instead. `adoption.py` shows what that would have done with 14% spies:
+
+| Honest nodes upgraded | 10% | 25% | 50% | 100% |
+|---|---:|---:|---:|---:|
+| First relay is a spy, old rule | 59% | 39% | 24% | 14% |
+| **First relay is a spy, new rule** | **14%** | **14%** | **14%** | **14%** |
+
+The later relays can still only be upgraded nodes, so the onion hides less while few have upgraded. So this needs two releases:
 
 1. **Relay only.** Nodes announce keys, exchange witnesses, and relay packets. They send neither decoys nor transactions through it, except for testing.
 2. **Send.** Once at least 90% of reachable nodes relay, a later release turns on decoys and sending for everyone. A hard fork release is a natural moment, since it brings nearly all nodes along, but no consensus rule changes.

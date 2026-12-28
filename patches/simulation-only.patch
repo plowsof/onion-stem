@@ -108,28 +108,30 @@ index 655307a58..7ac830c30 100644
              {
                /* Source is intentionally omitted in debug log for privacy - a
 diff --git a/src/p2p/net_node.inl b/src/p2p/net_node.inl
-index 5b1501d79..3f13c8fca 100644
+index 5b1501d79..31f5b64ea 100644
 --- a/src/p2p/net_node.inl
 +++ b/src/p2p/net_node.inl
 @@ -3460,7 +3460,10 @@ namespace nodetool
    int node_server<t_payload_net_handler>::handle_onion_packet(int command, COMMAND_ONION_PACKET::request& arg, COMMAND_ONION_PACKET::response& rsp, p2p_connection_context& context)
    {
      if (m_onion && context.m_remote_address.get_zone() == epee::net_utils::zone::public_)
+-      m_onion->on_packet(std::move(arg.packet));
 +    {
 +      MCINFO("net.p2p.msg", context << "SIMTX oin <" << epee::to_hex::string(epee::strspan<std::uint8_t>(arg.packet.substr(0, 8))) << ">");
-       m_onion->on_packet(std::move(arg.packet));
++      m_onion->on_packet(std::move(arg.packet), context.m_remote_address.host_str());
 +    }
      return 1;
    }
    //-----------------------------------------------------------------------------------
 diff --git a/src/p2p/onion_relay.cpp b/src/p2p/onion_relay.cpp
-index 67d6d43b5..3e70f3587 100644
+index 35dbfdbb2..fda3e1911 100644
 --- a/src/p2p/onion_relay.cpp
 +++ b/src/p2p/onion_relay.cpp
-@@ -5,9 +5,12 @@
+@@ -5,9 +5,13 @@
  #include <boost/asio/steady_timer.hpp>
  #include <algorithm>
  #include <cstring>
++#include <cstdio>
 +#include <cstdlib>
  #include <random>
  
@@ -139,17 +141,50 @@ index 67d6d43b5..3e70f3587 100644
  #include "misc_log_ex.h"
  
  #undef MONERO_DEFAULT_LOG_CATEGORY
-@@ -30,6 +33,9 @@ namespace nodetool
+@@ -30,6 +34,33 @@ namespace nodetool
        return std::chrono::milliseconds{std::int64_t(std::exponential_distribution<double>{1.0 / average.count()}(random))};
      }
  
 +    // Simulation only: enough of the one-time key to follow a packet through the logs.
 +    std::string name(const std::string& packet) { return epee::to_hex::string(epee::strspan<std::uint8_t>(packet.substr(0, 8))); }
 +
++    /* Simulation only: spies that work together. SIM_ONION_ATTACK="d,f,b" makes this node one of them.
++       d: share it drops as first relay, of the packets that do not go to another spy next
++       f: share it drops of those that come straight from an honest relay, which may be the first one. This frames that relay
++       b: share it drops of all others that it should pass on, except those from a spy to a spy
++       Spies know each other by their keys. */
++    const double* attack()
++    {
++      static double rates[3];
++      static const bool on = [] {
++        const char* set = getenv("SIM_ONION_ATTACK");
++        return set && sscanf(set, "%lf,%lf,%lf", rates, rates + 1, rates + 2) == 3;
++      }();
++      return on ? rates : nullptr;
++    }
++    bool is_spy(const stem::key_id& id) { return id[0] == 0x5c && (id[1] & 0xf0) == 0xc0; }
++
++    stem::keypair sim_keypair()
++    {
++      stem::keypair out = stem::keypair::make();
++      while (is_spy(stem::get_key_id(out.key)) != (attack() != nullptr))
++        out = stem::keypair::make();
++      return out;
++    }
++
      std::string prefix(const stem::address& where, const std::size_t ipv4, const std::size_t ipv6)
      {
        static constexpr const std::uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
-@@ -201,7 +207,7 @@ namespace nodetool
+@@ -39,7 +70,7 @@ namespace nodetool
+   }
+ 
+   onion_relay::onion_relay(callbacks call, settings config)
+-    : m_call(std::move(call)), m_config(config), m_self(stem::keypair::make()), m_io(), m_threads(), m_stopping(false),
++    : m_call(std::move(call)), m_config(config), m_self(sim_keypair()), m_io(), m_threads(), m_stopping(false),
+       m_lock(), m_keys(), m_pending(), m_queue(), m_seen(), m_seen_order(),
+       m_receipts(), m_receipts_order(), m_lost(), m_next_replace()
+   {}
+@@ -201,7 +232,7 @@ namespace nodetool
      return route;
    }
  
@@ -158,7 +193,7 @@ index 67d6d43b5..3e70f3587 100644
    {
      const auto route = make_route(entry);
      if (!route)
-@@ -210,6 +216,8 @@ namespace nodetool
+@@ -210,6 +241,8 @@ namespace nodetool
        return;
      }
      const std::string packet = stem::seal(*route, epee::strspan<std::uint8_t>(tx));
@@ -167,7 +202,7 @@ index 67d6d43b5..3e70f3587 100644
      if (packet.empty() || !m_call.deliver(entry, stem::get_key_id(route->front().key), packet))
        MDEBUG("Could not pass a packet to the first relay");
      else
-@@ -273,7 +281,7 @@ namespace nodetool
+@@ -294,7 +327,7 @@ namespace nodetool
  
      MDEBUG("Sending " << id << " through an onion route");
      after(m_config.retry_min + exponential(m_config.retry_extra), [this, id] { check_tx(id); });
@@ -176,7 +211,7 @@ index 67d6d43b5..3e70f3587 100644
    }
  
    void onion_relay::check_tx(const crypto::hash& id)
-@@ -296,6 +304,7 @@ namespace nodetool
+@@ -317,16 +350,17 @@ namespace nodetool
      if (done)
        return;
      MDEBUG("No onion route worked for " << id << ", using Dandelion++");
@@ -184,7 +219,20 @@ index 67d6d43b5..3e70f3587 100644
      m_call.give_up(tx, id);
    }
  
-@@ -328,11 +337,21 @@ namespace nodetool
+-  void onion_relay::on_packet(std::string packet)
++  void onion_relay::on_packet(std::string packet, std::string from)
+   {
+     if (packet.size() == stem::packet_size && !m_stopping)
+-      boost::asio::post(m_io, [this, packet = std::move(packet)] { open(packet); });
++      boost::asio::post(m_io, [this, packet = std::move(packet), from = std::move(from)] { open(packet, from); });
+   }
+ 
+-  void onion_relay::open(const std::string& packet)
++  void onion_relay::open(const std::string& packet, const std::string& from)
+   {
+     {
+       // the same packet twice would let a spy recognise it at a later relay
+@@ -349,11 +383,40 @@ namespace nodetool
        return;
      }
  
@@ -194,6 +242,25 @@ index 67d6d43b5..3e70f3587 100644
 +    {
 +      MCINFO("net.p2p.msg", "SIMTX odrop <" << name(packet) << ">");
 +      return;
++    }
++
++    if (attack() && opened.kind == stem::type::relay)
++    {
++      boost::optional<bool> spy_before; // none: no known relay, so the packet starts there
++      {
++        const std::lock_guard<std::mutex> lock{m_lock};
++        for (const auto& known : m_keys)
++          if (known.first.host_str() == from)
++            spy_before = is_spy(stem::get_key_id(known.second));
++      }
++      const bool spy_next = is_spy(opened.next_key);
++      const double rate = !spy_before ? (spy_next ? 0 : attack()[0]) : *spy_before ? (spy_next ? 0 : std::max(attack()[0], attack()[2])) : std::max(attack()[1], attack()[2]);
++      crypto::random_device random{};
++      if (std::uniform_real_distribution<double>{}(random) < rate)
++      {
++        MCINFO("net.p2p.msg", "SIMTX odrop <" << name(packet) << "> " << (!spy_before ? "first" : *spy_before ? "after-spy" : "after-honest"));
++        return;
++      }
 +    }
 +
      switch (opened.kind)
@@ -206,7 +273,7 @@ index 67d6d43b5..3e70f3587 100644
        if (!next || !m_call.is_known_address(*next))
        {
          MDEBUG("Dropping an onion packet for an unknown address");
-@@ -348,11 +367,13 @@ namespace nodetool
+@@ -369,11 +432,13 @@ namespace nodetool
        break;
      }
      case stem::type::exit:
@@ -220,7 +287,7 @@ index 67d6d43b5..3e70f3587 100644
        MDEBUG("Got a decoy");
        const std::lock_guard<std::mutex> lock{m_lock};
        if (m_receipts.insert(opened.data).second)
-@@ -414,6 +435,8 @@ namespace nodetool
+@@ -435,6 +500,8 @@ namespace nodetool
          continue;
        std::string receipt;
        const std::string packet = stem::seal(*route, {}, nullptr, &receipt);
@@ -230,10 +297,19 @@ index 67d6d43b5..3e70f3587 100644
          return;
        const bool sent = m_call.deliver(entry, stem::get_key_id(route->front().key), packet);
 diff --git a/src/p2p/onion_relay.h b/src/p2p/onion_relay.h
-index cf826f0d9..328895a95 100644
+index 0ad21b674..69cbdeccf 100644
 --- a/src/p2p/onion_relay.h
 +++ b/src/p2p/onion_relay.h
-@@ -105,7 +105,7 @@ namespace nodetool
+@@ -84,7 +84,7 @@ namespace nodetool
+     void on_key(const address& where, const crypto::x25519_pubkey& key);
+     boost::optional<net::onion_stem::key_id> get_key_id(const address& where) const;
+ 
+-    void on_packet(std::string packet);
++    void on_packet(std::string packet, std::string from = {});
+ 
+     //! \return False if there are not enough relays, or the first hop is none. Then the caller has to send it.
+     bool send(std::string tx, const crypto::hash& id);
+@@ -108,14 +108,14 @@ namespace nodetool
  
      void after(std::chrono::milliseconds delay, std::function<void()> todo);
      boost::optional<std::array<net::onion_stem::relay, net::onion_stem::hops>> make_route(const address& entry, const address* last = nullptr) const;
@@ -242,3 +318,11 @@ index cf826f0d9..328895a95 100644
      void check_tx(const crypto::hash& id);
      //! Call `todo` at a random moment in every `window`. The moment does not depend on what there is to send.
      void every(std::chrono::milliseconds window, std::function<void()> todo);
+     void beat();
+     void beat_through(const address& entry);
+     void give_up_queued();
+-    void open(const std::string& packet);
++    void open(const std::string& packet, const std::string& from);
+     void send_test();
+     void send_decoy(const address& entry, std::vector<address> peers);
+     void check_entry();

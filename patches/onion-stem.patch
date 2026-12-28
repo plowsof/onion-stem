@@ -548,14 +548,14 @@ index 000000000..4eb4e6d80
 +} // onion_stem
 +} // net
 diff --git a/src/p2p/net_node.cpp b/src/p2p/net_node.cpp
-index 355eb8074..8ab261c77 100644
+index 355eb8074..6c0376e16 100644
 --- a/src/p2p/net_node.cpp
 +++ b/src/p2p/net_node.cpp
 @@ -169,6 +169,7 @@ namespace nodetool
      const command_line::arg_descriptor<bool> arg_no_sync = {"no-sync", "Don't synchronize the blockchain with other peers", false};
      const command_line::arg_descriptor<bool> arg_enable_dns_blocklist = {"enable-dns-blocklist", "Apply realtime blocklist from DNS", false};
  
-+    const command_line::arg_descriptor<bool> arg_onion_stem = {"onion-stem", "Experimental, only for simulations: send own txs through three relays before Dandelion++, and relay for others"};
++    const command_line::arg_descriptor<bool> arg_onion_stem = {"onion-stem", "Experimental, only for simulations: send own txs through four relays before Dandelion++, and relay for others"};
      const command_line::arg_descriptor<bool>        arg_no_igd  = {"no-igd", "Disable UPnP port mapping"};
      const command_line::arg_descriptor<std::string> arg_igd = {"igd", "UPnP port mapping (disabled)", "disabled"};
      const command_line::arg_descriptor<bool>        arg_p2p_use_ipv6  = {"p2p-use-ipv6", "Enable IPv6 for p2p", false};
@@ -914,10 +914,10 @@ index 5e60d01e4..5b1501d79 100644
  }
 diff --git a/src/p2p/onion_relay.cpp b/src/p2p/onion_relay.cpp
 new file mode 100644
-index 000000000..67d6d43b5
+index 000000000..35dbfdbb2
 --- /dev/null
 +++ b/src/p2p/onion_relay.cpp
-@@ -0,0 +1,512 @@
+@@ -0,0 +1,534 @@
 +#include "onion_relay.h"
 +
 +#include <boost/asio/executor_work_guard.hpp>
@@ -1138,7 +1138,7 @@ index 000000000..67d6d43b5
 +
 +  bool onion_relay::send(std::string tx, const crypto::hash& id)
 +  {
-+    if (tx.empty() || stem::max_tx_size < tx.size())
++    if (tx.empty() || stem::max_tx_size < tx.size() || !m_entry_ready)
 +      return false;
 +    {
 +      const std::lock_guard<std::mutex> lock{m_lock};
@@ -1157,17 +1157,38 @@ index 000000000..67d6d43b5
 +    m_call.with_entry([this] (const address& entry) {
 +      boost::asio::post(m_io, [this, entry] {
 +        if (get_key_id(entry))
++        {
++          m_entry_ready = true;
 +          return beat_through(entry);
-+        // this peer does not know the onion route, so take one that does
-+        std::vector<address> peers = m_call.get_peers();
-+        peers.erase(std::remove_if(peers.begin(), peers.end(), [this] (const address& a) { return !get_key_id(a); }), peers.end());
-+        if (peers.empty())
-+          return;
-+        const address other = peers[crypto::rand_idx(peers.size())];
-+        m_call.replace_entry(entry, other);
-+        beat_through(other);
++        }
++        // Never look for another peer that knows the onion route. While few nodes have it, spies would be most of
++        // those, and more txs would start at a spy than with plain Dandelion++.
++        m_entry_ready = false;
++        give_up_queued();
 +      });
 +    });
++  }
++
++  void onion_relay::give_up_queued()
++  {
++    std::vector<std::pair<crypto::hash, std::string>> txs;
++    {
++      const std::lock_guard<std::mutex> lock{m_lock};
++      for (const crypto::hash& id : m_queue)
++      {
++        const auto found = m_pending.find(id);
++        if (found == m_pending.end())
++          continue;
++        txs.emplace_back(id, std::move(found->second.tx));
++        m_pending.erase(found);
++      }
++      m_queue.clear();
++    }
++    for (const auto& tx : txs)
++    {
++      MDEBUG("The first hop does not know the onion route, using Dandelion++ for " << tx.first);
++      m_call.give_up(tx.second, tx.first);
++    }
 +  }
 +
 +  //! Always exactly one packet: a tx if one waits, otherwise a decoy.
@@ -1390,13 +1411,14 @@ index 000000000..67d6d43b5
 +    }
 +    if (!own || loss.size() < m_config.min_tested_peers)
 +      return boost::none;
-+    std::shuffle(loss.begin(), loss.end(), crypto::random_device{});
-+    std::stable_sort(loss.begin(), loss.end(), [] (const auto& a, const auto& b) { return a.first < b.first; });
++    std::sort(loss.begin(), loss.end(), [] (const auto& a, const auto& b) { return a.first < b.first; });
 +    const double median = (loss[(loss.size() - 1) / 2].first + loss[loss.size() / 2].first) / 2;
-+    if (*own <= median + m_config.max_extra_loss)
++    if (*own < m_config.min_loss || *own <= median + m_config.max_extra_loss)
 +      return boost::none;
-+    // Any of the better half, not the best one: a spy can make itself look best.
-+    return loss[crypto::rand_idx(loss.size() / 2)].second;
++    // Any other peer, also one that lost packets or does not know the onion route. Spies can make themselves look good.
++    std::vector<address> others = peers;
++    others.erase(std::remove(others.begin(), others.end(), entry), others.end());
++    return others[crypto::rand_idx(others.size())];
 +  }
 +
 +  void onion_relay::check_entry()
@@ -1432,10 +1454,10 @@ index 000000000..67d6d43b5
 +}
 diff --git a/src/p2p/onion_relay.h b/src/p2p/onion_relay.h
 new file mode 100644
-index 000000000..cf826f0d9
+index 000000000..0ad21b674
 --- /dev/null
 +++ b/src/p2p/onion_relay.h
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,144 @@
 +//! \file Sends own txs through three relays, and relays packets of others. Prototype for simulations.
 +
 +#pragma once
@@ -1491,9 +1513,12 @@ index 000000000..cf826f0d9
 +      std::chrono::milliseconds decoy_wait{180000};   //!< before asking whether it arrived
 +      std::chrono::milliseconds replace_interval{std::chrono::hours{7 * 24}}; //!< at most one new first hop in this time
 +      std::size_t tests = 40;                         //!< the last ones that count, per peer
-+      std::size_t min_tests = 20;                     //!< no verdict about a peer before this many
++      std::size_t min_tests = 40;                     //!< no verdict about a peer before this many
 +      std::size_t min_tested_peers = 5;
-+      double max_extra_loss = 0.3;                    //!< more lost than through the median peer
++      //! A first hop is only replaced if it loses this much more than the median peer, and at least `min_loss`. Spies right
++      //! after an honest first hop know which one it was, and can drop only its packets. That alone does not reach `min_loss`.
++      double max_extra_loss = 0.3;
++      double min_loss = 0.8;
 +      std::chrono::milliseconds retry_min{180000};
 +      std::chrono::milliseconds retry_extra{15000};   //!< average, on top of `retry_min`
 +      std::chrono::milliseconds learn_interval{5000}; //!< 0 for never
@@ -1521,7 +1546,7 @@ index 000000000..cf826f0d9
 +
 +    void on_packet(std::string packet);
 +
-+    //! \return False if there are not enough relays. Then the caller has to send it.
++    //! \return False if there are not enough relays, or the first hop is none. Then the caller has to send it.
 +    bool send(std::string tx, const crypto::hash& id);
 +
 +    //! \return True once if a decoy with this receipt ended here
@@ -1549,6 +1574,7 @@ index 000000000..cf826f0d9
 +    void every(std::chrono::milliseconds window, std::function<void()> todo);
 +    void beat();
 +    void beat_through(const address& entry);
++    void give_up_queued();
 +    void open(const std::string& packet);
 +    void send_test();
 +    void send_decoy(const address& entry, std::vector<address> peers);
@@ -1562,6 +1588,7 @@ index 000000000..cf826f0d9
 +    boost::asio::io_context m_io;
 +    std::vector<boost::thread> m_threads;
 +    std::atomic<bool> m_stopping;
++    std::atomic<bool> m_entry_ready{true}; //!< the first hop knew the onion route at the last beat
 +
 +    mutable std::mutex m_lock; //!< for everything below, never held during a callback
 +    std::map<address, crypto::x25519_pubkey> m_keys;
@@ -1818,15 +1845,16 @@ index 4a4ac2f38..e0a49a2f6 100644
      using lock_t = std::mutex;
 diff --git a/tests/unit_tests/onion_stem.cpp b/tests/unit_tests/onion_stem.cpp
 new file mode 100644
-index 000000000..0cb9902f7
+index 000000000..d37b8ef47
 --- /dev/null
 +++ b/tests/unit_tests/onion_stem.cpp
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,336 @@
 +#include <gtest/gtest.h>
 +
 +#include <atomic>
 +#include <cstring>
 +#include <map>
++#include <set>
 +#include <memory>
 +
 +#include "crypto/blake2b.h"
@@ -1887,7 +1915,7 @@ index 000000000..0cb9902f7
 +    std::mutex lock;
 +    std::string exit_tx;
 +
-+    explicit test_network(const unsigned count, nodetool::onion_relay::settings config)
++    explicit test_network(const unsigned count, nodetool::onion_relay::settings config, const bool entry_without_onion = false)
 +      : delivered(count)
 +    {
 +      for (unsigned i = 0; i < count; ++i)
@@ -1929,7 +1957,8 @@ index 000000000..0cb9902f7
 +      }
 +      for (unsigned i = 1; i < count; ++i) // the sender is no relay
 +        for (auto& node : nodes)
-+          node->on_key(make_address(i), nodes[i]->key());
++          if (!entry_without_onion || i != entry)
++            node->on_key(make_address(i), nodes[i]->key());
 +      for (auto& node : nodes)
 +        node->start();
 +    }
@@ -2105,6 +2134,21 @@ index 000000000..0cb9902f7
 +  run(0);
 +}
 +
++// Spies upgrade first. A node must not leave its first hop for one that knows the onion route.
++TEST(onion_stem, first_hop_without_onion)
++{
++  test_network network{12, fast(), true};
++  const unsigned queued = network.nodes[0]->send("tx", crypto::hash{{1}}); // refused if the first beat was faster
++  ASSERT_TRUE(wait_for([&] { return network.given_up == queued; }));
++  boost::this_thread::sleep_for(boost::chrono::milliseconds{200});
++  EXPECT_FALSE(network.nodes[0]->send("tx2", crypto::hash{{2}})); // at once, without waiting for a beat
++  EXPECT_EQ(queued, network.given_up);
++  EXPECT_EQ(0u, network.replaced);
++  EXPECT_EQ(1u, network.entry);
++  for (const auto& delivered : network.delivered)
++    EXPECT_EQ(0u, delivered);
++}
++
 +TEST(onion_stem, better_entry)
 +{
 +  const auto peers = first_hops();
@@ -2120,16 +2164,19 @@ index 000000000..0cb9902f7
 +  EXPECT_FALSE(bool(find({12, 4, 4, 4, 4, 4, 4, 4})));
 +  // other relays drop a lot, to make an honest first hop look bad: all peers lose as much
 +  EXPECT_FALSE(bool(find({30, 28, 32, 26, 30, 0, 0, 29})));
-+  EXPECT_FALSE(bool(find({40, 0, 0, 0, 0, 0, 0, 0}, 19)));  // too few tests
++  EXPECT_FALSE(bool(find({40, 0, 0, 0, 0, 0, 0, 0}, 39)));  // too few tests
 +  EXPECT_FALSE(bool(find({40, 0, 0, 0})));                  // too few peers to compare with
-+  for (unsigned i = 0; i < 50; ++i)
++  EXPECT_FALSE(bool(find({31, 4, 4, 4, 4, 4, 4, 4})));      // under 80%: spies after an honest first hop could do that
++  EXPECT_FALSE(bool(find({36, 30, 30, 30, 30, 30, 0, 0}))); // spies later in all routes drop most packets
++  std::set<address> chosen;
++  for (unsigned i = 0; i < 200; ++i)
 +  {
-+    const auto better = find({30, 4, 4, 4, 38, 38, 4, 4});
++    const auto better = find({36, 4, 4, 4, 38, 4, 4, 4});
 +    ASSERT_TRUE(bool(better));
-+    EXPECT_NE(peers[0], *better);
-+    EXPECT_NE(peers[4], *better);
-+    EXPECT_NE(peers[5], *better);
++    chosen.insert(*better);
 +  }
++  EXPECT_EQ(7u, chosen.size()); // any other peer, not only those that look good
++  EXPECT_EQ(0u, chosen.count(peers[0]));
 +}
 +
 +TEST(onion_stem, unknown_receipt)

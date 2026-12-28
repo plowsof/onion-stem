@@ -36,11 +36,25 @@ A relay cannot check a transaction that it cannot read, so spam must cost someth
 
 ## What does not work yet
 
-- **Relays that drop packets.** With 14% of relays dropping, every transaction still went out, but a typical one took 3 to 4 minutes, 1 in 10 fell back to plain Dandelion++, and the slowest took 23 minutes.
+**The rule we want to meet: spies must never name you more often than with plain Dandelion++, whatever they do.** We have not shown that yet.
+
+Known problems:
+
+- **Relays that drop packets.** With 14% of relays dropping, every transaction still went out, but a typical one took 3 to 4 minutes, 1 in 10 fell back to plain Dandelion++, and the slowest took 23 minutes. Smart droppers have only been tried in a model. There, from 35% spies up, a single transaction was no safer than with Dandelion++. [Test 16](docs/simulations.md#16-when-to-replace-the-first-relay)
 - **Many transactions from one sender.** Every result here looks at one transaction at a time. Spies that follow you for weeks will do better.
+- **Being online.** If a transaction only ever appears while your node is on, that alone points at you over time. Decoys do not hide it.
 - **Spam** has not been tested at all.
 - **A few early users.** It only protects when most honest nodes relay. [Why](docs/proposal.md#7-deployment)
 - **Fake relay keys.** The defence is designed but not built.
+
+Not tested yet:
+
+- **Delays.** Spies could hold packets back, or surround a relay with their own, to make one packet stand out.
+- **Replayed and marked packets.** Relays reject both, but no attack has been simulated. A relay forgets what it has seen when it restarts.
+- **Framing.** Spies could drop packets so that your node leaves an honest first relay for another one. The rule against it has only been tried in a model.
+- **Several transactions at once.** They wait in line, one per 2 minutes, and we have not studied what the exits learn.
+- **Going offline.** If your node stops before a transaction is public, nobody else can resend it. Saving it over a restart is not built.
+- **An observer of the internet itself,** such as a large provider, is outside the goals.
 
 ## What is here
 

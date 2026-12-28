@@ -1,0 +1,25 @@
+spies | rule | one tx, worst (d, f, b) | at least once in 10, worst (d, f, b) | honest first relay replaced per week, at worst
+14% | Dandelion++ today | 14.0 | 77.9 | -
+14% | Dandelion++, kept first peer | 14.0 | 14.0 | -
+35% | Dandelion++ today | 35.0 | 98.7 | -
+35% | Dandelion++, kept first peer | 35.0 | 35.0 | -
+49% | Dandelion++ today | 49.0 | 99.9 | -
+49% | Dandelion++, kept first peer | 49.0 | 49.0 | -
+14% | onion, never replace | 13.8 (1, 0, 0) | 13.8 (0.85, 0, 0) | 0.0
+14% | onion, loses 30 points more than the median (old rule) | 1.4 (0.3, 0, 1) | 8.6 (0.3, 0, 1) | 0.3
+14% | onion, loses 70% | 1.4 (0.3, 0, 1) | 8.7 (0.3, 0, 1) | 0.0
+14% | onion, loses 30 points more and 70% | 1.5 (0.3, 0, 1) | 9.0 (0.3, 0, 1) | 0.0
+14% | onion, loses 30 points more and 80%, then any other peer (new rule) | 2.4 (0.5, 0, 1) | 11.3 (0.5, 0, 0.6) | 0.0
+14% | onion, loses 30 points more and 90% | 4.5 (0.7, 0, 0.6) | 13.2 (0.7, 0, 0.3) | 0.0
+35% | onion, never replace | 35.7 (1, 0, 0.3) | 39.9 (0.85, 0, 0.3) | 0.0
+35% | onion, loses 30 points more than the median (old rule) | 35.1 (1, 0, 1) | 65.2 (0, 1, 0) | 68.5
+35% | onion, loses 70% | 28.6 (1, 0, 1) | 91.7 (1, 0, 1) | 71.3
+35% | onion, loses 30 points more and 70% | 35.2 (1, 0, 1) | 38.6 (0.5, 0, 1) | 0.4
+35% | onion, loses 30 points more and 80%, then any other peer (new rule) | 35.2 (1, 0, 1) | 38.6 (0.5, 0, 1) | 0.2
+35% | onion, loses 30 points more and 90% | 35.2 (1, 0, 1) | 39.2 (0.7, 0, 0) | 0.0
+49% | onion, never replace | 51.2 (1, 0, 0) | 63.0 (0.85, 0, 0) | 0.0
+49% | onion, loses 30 points more than the median (old rule) | 50.3 (1, 0, 1) | 94.0 (0, 1, 0) | 98.8
+49% | onion, loses 70% | 49.9 (1, 0, 1) | 99.4 (1, 0, 1) | 99.9
+49% | onion, loses 30 points more and 70% | 50.3 (1, 0, 1) | 79.1 (0, 1, 0.3) | 17.8
+49% | onion, loses 30 points more and 80%, then any other peer (new rule) | 50.3 (1, 0, 1) | 62.7 (0.5, 0, 0) | 1.7
+49% | onion, loses 30 points more and 90% | 50.3 (1, 0, 1) | 63.6 (0.85, 0, 0) | 0.1
