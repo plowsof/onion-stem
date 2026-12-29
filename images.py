@@ -155,4 +155,27 @@ def waiting():
     a.set_yticks(range(4), [r[0] for r in rows]); a.set_ylim(3.6, -.6); a.set_xlim(-.6, 60); a.set_xticks(range(0, 41, 10), [f"{x} min" for x in range(0, 41, 10)]); a.grid(axis="x", color=GRID, zorder=0); a.tick_params(length=0, colors=MUTED); a.tick_params(axis="y", colors=INK); a.spines[["top", "right", "left"]].set_visible(False)
     f.text(.024, .92, "The price: how long until a transaction is public", size=16, weight="bold"); f.text(.024, .835, "Older version with 4 relays. Filled dot = typical, open dot = 95% are faster. Under attack each sender sends every 4 minutes.", size=10, color=MUTED); f.savefig("images/waiting.png"); plt.close(f)
 
-if __name__ == "__main__": results(); attack(); waiting(); hashwx(); heartbeat(); journey(); picks()
+def hops():
+    """How we got to the number of relays, against 49% spies. Models, relays picked by address."""
+    named, wait = {}, {}
+    for l in open("results/six-relays/hops.txt"):
+        w = l.split()
+        if w[1] == "5": named.setdefault(int(w[0]), []).append(float(w[w.index("named") + 1]))
+    for m in re.finditer(r"0\.49 (\d) relays wait (\d+) beat 120 fast 0/0: named ([\d.]+) .* median (\d+) s", open("results/six-relays/delay.txt").read()): wait.setdefault((int(m[1]), int(m[2])), []).append((float(m[4]), float(m[3])))
+    H = sorted(named); f = plt.figure(figsize=(10, 8.9), dpi=100); a, b, c = f.add_axes([.03, .535, .94, .28]), f.add_axes([.065, .115, .40, .27]), f.add_axes([.54, .115, .43, .27])
+    def bars(a, v, d):
+        a.bar(H, v, .72, color=[ORANGE if h == 6 else "#8c959f" for h in H], zorder=2); a.set_xticks(H); a.set_yticks([]); a.set_ylim(0, max(v) * 1.12); a.set_xlabel("relays on the route", color=MUTED)
+        for h, y in zip(H, v): a.text(h, y + max(v) * .025, d(y), ha="center", size=10.5, weight="bold")
+    bars(a, [st.mean(named[h]) for h in H], lambda y: f"{y:.0f}%" if y >= 9.95 else f"{y:.1f}%"); bars(c, [100 * .51 ** (h - 1) for h in H], lambda y: f"{y:.0f}%" if y >= .95 else "<1%")
+    for r, col in ((4, "#6b7580"), (6, ORANGE)):
+        p = [tuple(map(st.mean, zip(*wait[r, w]))) for w in (1, 2, 3, 5, 10)]; b.plot(*zip(*p), color=col, lw=2, marker="o", ms=8, mec="white", mew=1.5, zorder=3); b.text(p[-1][0] + 1, p[-1][1] + 1, f"{r} relays", size=11, weight="bold", ha="right" if r == 6 else "left")
+    b.set_xlim(0, 62); b.set_ylim(0, 20); b.set_yticks(range(0, 21, 5), [f"{y}%" for y in range(0, 21, 5)]); b.set_xticks(range(0, 61, 20), [f"{x} s" for x in range(0, 61, 20)]); b.grid(axis="y", color=GRID, zorder=0); b.set_xlabel("typical time on the route", color=MUTED)
+    for x in (a, b, c): x.tick_params(length=0, colors=MUTED); x.spines[["top", "right", "left"]].set_visible(False)
+    t = lambda x, y, q, **k: f.text(x, y, q, **({"size": 10.2, "color": MUTED} | k)); head = dict(size=12.5, weight="bold", color=INK)
+    t(.024, .955, "How we got to the number of relays", size=17, weight="bold", color=INK); t(.024, .925, "49% of all relays are spies. Simple models, not real nodes, with relays picked by address. Orange = 6 relays, the prototype now.")
+    t(.024, .872, "1  More relays hide the sender better", **head); t(.024, .845, "Share of senders named by spies who only watch, 5 s wait at each relay. Lower is better. With 1 relay it is as bad as Dandelion++.")
+    t(.024, .444, "2  Six short waits beat four long ones", **head); t(.024, .417, "Senders named. Less waiting and still better hidden.")
+    t(.525, .444, "3  But a blocking spy needs only one place", **head); t(.525, .417, "Random routes without a spy, if the first relay is honest.")
+    t(.024, .022, "So: 6 for now. 8 would hide more, but suffers more from blocking. A test of 6 against 8 is next.", size=10.6, color=INK); f.savefig("images/hops.png"); plt.close(f)
+
+if __name__ == "__main__": results(); attack(); waiting(); hashwx(); heartbeat(); journey(); picks(); hops()

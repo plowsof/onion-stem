@@ -47,6 +47,12 @@ Here your node wraps the transaction in six layers of encryption first. The firs
 
 The six-relay version has only run in small networks so far: typically 75 s until a transaction is public. [Results](docs/six-relays.md#results-so-far)
 
+## Why six relays?
+
+![More relays hide the sender better, short waits save time, but each relay is another place for a blocking spy](images/hops.png)
+
+We started with 3, went to 4, and then to 6 with shorter waits. Against spies who only watch, more is always better. Each extra relay also costs traffic, a puzzle, and one more place where a spy can block. Once a node knows which relays pass packets on, blocking matters much less. [Numbers](results/six-relays/hops.txt), [model](sims/six-relays/hops.py)
+
 ## P2Pool mining picks the hops
 
 ![Relays earn tickets by mining, and the tickets decide how often the wheel picks them](images/picks.gif)
