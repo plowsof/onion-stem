@@ -15,7 +15,7 @@ index d5885f0b1..a207c00fc 100644
        return 1024 * 1024 * 128; // 128 MB (max packet is a bit less than 100 MB though)
      case cryptonote::NOTIFY_NEW_TRANSACTIONS::ID:
 diff --git a/src/cryptonote_config.h b/src/cryptonote_config.h
-index 71680e4d1..86bf465f0 100644
+index 71680e4d1..1669caf8a 100644
 --- a/src/cryptonote_config.h
 +++ b/src/cryptonote_config.h
 @@ -106,6 +106,7 @@ static_assert(CURRENCY_PROTOCOL_MAX_OBJECT_REQUEST_COUNT >= BLOCKS_SYNCHRONIZING
@@ -26,6 +26,14 @@ index 71680e4d1..86bf465f0 100644
  #define CRYPTONOTE_DANDELIONPP_FLUFF_PROBABILITY 20 // out of 100
  #define CRYPTONOTE_DANDELIONPP_MIN_EPOCH         10 // minutes
  #define CRYPTONOTE_DANDELIONPP_EPOCH_RANGE       30 // seconds
+@@ -175,6 +176,7 @@ static_assert(CURRENCY_PROTOCOL_MAX_OBJECT_REQUEST_COUNT >= BLOCKS_SYNCHRONIZING
+ #define CRYPTONOTE_BLOCKCHAINDATA_FILENAME      "data.mdb"
+ #define CRYPTONOTE_BLOCKCHAINDATA_LOCK_FILENAME "lock.mdb"
+ #define P2P_NET_DATA_FILENAME                   "p2pstate.bin"
++#define P2P_ONION_ENTRY_FILENAME                "onion_first_hop.txt"
+ #define MINER_CONFIG_FILE_NAME                  "miner_conf.json"
+ 
+ #define THREAD_STACK_SIZE                       5 * 1024 * 1024
 diff --git a/src/cryptonote_protocol/cryptonote_protocol_handler.h b/src/cryptonote_protocol/cryptonote_protocol_handler.h
 index 8a9bcec9b..f6e195b1a 100644
 --- a/src/cryptonote_protocol/cryptonote_protocol_handler.h
@@ -560,7 +568,7 @@ index 355eb8074..6c0376e16 100644
      const command_line::arg_descriptor<std::string> arg_igd = {"igd", "UPnP port mapping (disabled)", "disabled"};
      const command_line::arg_descriptor<bool>        arg_p2p_use_ipv6  = {"p2p-use-ipv6", "Enable IPv6 for p2p", false};
 diff --git a/src/p2p/net_node.h b/src/p2p/net_node.h
-index 4dfe23291..c9a426a09 100644
+index 4dfe23291..b416cd1c6 100644
 --- a/src/p2p/net_node.h
 +++ b/src/p2p/net_node.h
 @@ -57,6 +57,7 @@
@@ -581,7 +589,7 @@ index 4dfe23291..c9a426a09 100644
        CHAIN_INVOKE_MAP_TO_OBJ_FORCE_CONTEXT(m_payload_handler, typename t_payload_net_handler::connection_context&)
      END_INVOKE_MAP2()
  
-@@ -395,8 +399,18 @@ namespace nodetool
+@@ -395,8 +399,20 @@ namespace nodetool
      int handle_timed_sync(int command, typename COMMAND_TIMED_SYNC::request& arg, typename COMMAND_TIMED_SYNC::response& rsp, p2p_connection_context& context);
      int handle_ping(int command, COMMAND_PING::request& arg, COMMAND_PING::response& rsp, p2p_connection_context& context);
      int handle_get_support_flags(int command, COMMAND_REQUEST_SUPPORT_FLAGS::request& arg, COMMAND_REQUEST_SUPPORT_FLAGS::response& rsp, p2p_connection_context& context);
@@ -591,6 +599,8 @@ index 4dfe23291..c9a426a09 100644
      bool init_config();
      bool store_config();
 +    void init_onion_relay();
++    void load_onion_entry();
++    void store_onion_entry();
 +    std::string get_onion_key(const network_zone& zone) const;
 +    void learn_onion_key_from(const epee::net_utils::network_address& where, const std::string& key);
 +    template<class t_command>
@@ -600,15 +610,17 @@ index 4dfe23291..c9a426a09 100644
  
  
      //----------------- levin_commands_handler -------------------------------------------------------------
-@@ -540,6 +554,7 @@ namespace nodetool
+@@ -540,6 +556,9 @@ namespace nodetool
      std::map<epee::net_utils::zone, network_zone> m_network_zones;
  
      pending_pingbacks m_pending_pingbacks;
 +    std::unique_ptr<onion_relay> m_onion; //!< only with --onion-stem
++    boost::mutex m_onion_entry_lock;
++    boost::optional<epee::net_utils::network_address> m_onion_entry; //!< the first hop of own txs, kept over a restart
  
      std::map<std::string, time_t> m_conn_fails_cache;
      epee::critical_section m_conn_fails_cache_lock;
-@@ -584,6 +599,7 @@ namespace nodetool
+@@ -584,6 +603,7 @@ namespace nodetool
      extern const command_line::arg_descriptor<std::vector<std::string> > arg_anonymous_inbound;
      extern const command_line::arg_descriptor<std::string> arg_ban_list;
      extern const command_line::arg_descriptor<bool> arg_p2p_hide_my_port;
@@ -617,7 +629,7 @@ index 4dfe23291..c9a426a09 100644
      extern const command_line::arg_descriptor<bool> arg_enable_dns_blocklist;
  
 diff --git a/src/p2p/net_node.inl b/src/p2p/net_node.inl
-index 5e60d01e4..5b1501d79 100644
+index 5e60d01e4..679ffd51f 100644
 --- a/src/p2p/net_node.inl
 +++ b/src/p2p/net_node.inl
 @@ -31,6 +31,8 @@
@@ -666,7 +678,15 @@ index 5e60d01e4..5b1501d79 100644
  
      if (!m_offline)
      {
-@@ -1392,6 +1403,8 @@ namespace nodetool
+@@ -1379,6 +1390,7 @@ namespace nodetool
+       MWARNING("Failed to save config to file " << state_file_path);
+       return false;
+     }
++    store_onion_entry();
+     CATCH_ENTRY_L0("node_server::store", false);
+     return true;
+   }
+@@ -1392,6 +1404,8 @@ namespace nodetool
        return true;
      }
      m_pending_pingbacks.stop();
@@ -675,7 +695,7 @@ index 5e60d01e4..5b1501d79 100644
      MDEBUG("[node] stopping server payload handler");
      m_payload_handler.stop();
  
-@@ -1467,6 +1480,8 @@ namespace nodetool
+@@ -1467,6 +1481,8 @@ namespace nodetool
          add_host_fail(context.m_remote_address);
          return;
        }
@@ -684,7 +704,7 @@ index 5e60d01e4..5b1501d79 100644
        hsh_result = true;
        if(!just_take_peerlist)
        {
-@@ -2507,6 +2522,29 @@ namespace nodetool
+@@ -2507,6 +2523,29 @@ namespace nodetool
      if (origin != enet::zone::invalid)
        return send(*m_network_zones.begin()); // send all txs received via p2p over public network
  
@@ -714,7 +734,7 @@ index 5e60d01e4..5b1501d79 100644
      if (m_network_zones.size() <= 2)
        return send(*m_network_zones.rbegin()); // see static asserts below; sends over anonymity network iff enabled
  
-@@ -2856,6 +2894,7 @@ namespace nodetool
+@@ -2856,6 +2895,7 @@ namespace nodetool
      for (const auto &e: rsp.local_peerlist_new)
        context.sent_addresses.insert(e.adr);
      get_local_node_data(rsp.node_data, zone);
@@ -722,7 +742,7 @@ index 5e60d01e4..5b1501d79 100644
      m_payload_handler.get_payload_sync_data(rsp.payload_data);
      LOG_DEBUG_CC(context, "COMMAND_HANDSHAKE");
      return 1;
-@@ -3306,4 +3345,189 @@ namespace nodetool
+@@ -3306,4 +3346,250 @@ namespace nodetool
        return {std::move(con)};
      return boost::none;
    }
@@ -734,8 +754,25 @@ index 5e60d01e4..5b1501d79 100644
 +    network_zone& zone = m_network_zones.at(epee::net_utils::zone::public_);
 +    onion_relay::callbacks call;
 +    call.deliver = [this] (const auto& to, const auto& key, const auto& packet) { return deliver_onion_packet(to, key, packet); };
-+    call.with_entry = [&zone] (auto f) { zone.m_notifier.with_own_stem(std::move(f)); };
-+    call.replace_entry = [&zone] (const auto& old, const auto& peer) { zone.m_notifier.replace_own_stem(old, peer); };
++    call.with_entry = [this, &zone] (auto f)
++    {
++      zone.m_notifier.with_own_stem([this, f = std::move(f)] (const epee::net_utils::network_address& entry) {
++        {
++          const boost::lock_guard<boost::mutex> lock{m_onion_entry_lock};
++          if (!m_onion_entry)
++            m_onion_entry = entry; // a saved one stays, also while it is offline and another peer is used
++        }
++        f(entry);
++      });
++    };
++    call.replace_entry = [this, &zone] (const auto& old, const auto& peer)
++    {
++      {
++        const boost::lock_guard<boost::mutex> lock{m_onion_entry_lock};
++        m_onion_entry = peer;
++      }
++      zone.m_notifier.replace_own_stem(old, peer);
++    };
 +    call.get_peers = [&zone]
 +    {
 +      std::vector<epee::net_utils::network_address> out;
@@ -786,6 +823,50 @@ index 5e60d01e4..5b1501d79 100644
 +    if (m_nettype == cryptonote::FAKECHAIN)
 +      config.min_relays = 5; // regtest networks are small
 +    m_onion.reset(new onion_relay{std::move(call), config});
++    load_onion_entry();
++  }
++  //-----------------------------------------------------------------------------------
++  template<class t_payload_net_handler>
++  void node_server<t_payload_net_handler>::load_onion_entry()
++  {
++    // A new first hop after every restart would be another chance to pick a spy each time.
++    std::string saved;
++    if (!epee::file_io_utils::load_file_to_string(m_config_folder + "/" + P2P_ONION_ENTRY_FILENAME, saved, 256))
++      return;
++    boost::algorithm::trim(saved);
++    const auto entry = net::get_network_address(saved, 0);
++    if (!entry || entry->get_zone() != epee::net_utils::zone::public_ || !is_remote_host_allowed(*entry))
++    {
++      MWARNING("Ignoring the saved first hop of own txs");
++      return;
++    }
++    network_zone& zone = m_network_zones.at(epee::net_utils::zone::public_);
++    anchor_peerlist_entry anchor{};
++    anchor.adr = *entry;
++    anchor.first_seen = time(nullptr);
++    auto& anchors = zone.m_saved_anchors;
++    const auto known = std::find_if(anchors.begin(), anchors.end(), [&entry] (const auto& a) { return a.adr == *entry; });
++    if (known != anchors.end())
++    {
++      anchor = *known;
++      anchors.erase(known);
++    }
++    anchors.insert(anchors.begin(), anchor); // connected to first
++    zone.m_notifier.replace_own_stem(*entry, *entry);
++    const boost::lock_guard<boost::mutex> lock{m_onion_entry_lock};
++    m_onion_entry = *entry;
++  }
++  //-----------------------------------------------------------------------------------
++  template<class t_payload_net_handler>
++  void node_server<t_payload_net_handler>::store_onion_entry()
++  {
++    boost::optional<epee::net_utils::network_address> entry;
++    {
++      const boost::lock_guard<boost::mutex> lock{m_onion_entry_lock};
++      entry = m_onion_entry;
++    }
++    if (m_onion && entry && !epee::file_io_utils::save_string_to_file(m_config_folder + "/" + P2P_ONION_ENTRY_FILENAME, entry->str()))
++      MWARNING("Failed to save the first hop of own txs");
 +  }
 +  //-----------------------------------------------------------------------------------
 +  template<class t_payload_net_handler>
@@ -841,7 +922,7 @@ index 5e60d01e4..5b1501d79 100644
 +  int node_server<t_payload_net_handler>::handle_onion_packet(int command, COMMAND_ONION_PACKET::request& arg, COMMAND_ONION_PACKET::response& rsp, p2p_connection_context& context)
 +  {
 +    if (m_onion && context.m_remote_address.get_zone() == epee::net_utils::zone::public_)
-+      m_onion->on_packet(std::move(arg.packet));
++      m_onion->on_packet(context.m_remote_address, std::move(arg.packet));
 +    return 1;
 +  }
 +  //-----------------------------------------------------------------------------------
@@ -914,10 +995,10 @@ index 5e60d01e4..5b1501d79 100644
  }
 diff --git a/src/p2p/onion_relay.cpp b/src/p2p/onion_relay.cpp
 new file mode 100644
-index 000000000..35dbfdbb2
+index 000000000..12cab132e
 --- /dev/null
 +++ b/src/p2p/onion_relay.cpp
-@@ -0,0 +1,534 @@
+@@ -0,0 +1,572 @@
 +#include "onion_relay.h"
 +
 +#include <boost/asio/executor_work_guard.hpp>
@@ -938,7 +1019,6 @@ index 000000000..35dbfdbb2
 +  namespace
 +  {
 +    namespace stem = net::onion_stem;
-+    constexpr const std::size_t max_seen = 100000;
 +    constexpr const std::size_t max_pending = 1000;
 +    constexpr const std::size_t max_receipts = 10000;
 +
@@ -1240,33 +1320,72 @@ index 000000000..35dbfdbb2
 +    m_call.give_up(tx, id);
 +  }
 +
-+  void onion_relay::on_packet(std::string packet)
++  void onion_relay::on_packet(const address& from, std::string packet)
 +  {
-+    if (packet.size() == stem::packet_size && !m_stopping)
-+      boost::asio::post(m_io, [this, packet = std::move(packet)] { open(packet); });
++    if (packet.size() != stem::packet_size || m_stopping)
++      return;
++    if (!is_allowed(from.host_str()))
++    {
++      MDEBUG("Dropping an onion packet, too many from this host");
++      return;
++    }
++    boost::asio::post(m_io, [this, packet = std::move(packet)] { open(packet); });
++  }
++
++  bool onion_relay::is_allowed(const std::string& host)
++  {
++    const auto now = std::chrono::steady_clock::now();
++    const auto refill = [this, now] (allowance& a) {
++      const std::chrono::duration<double> passed = now - a.at, interval = m_config.packet_interval;
++      a.left = std::min(m_config.burst, a.left + passed / interval);
++      a.at = now;
++    };
++    const std::lock_guard<std::mutex> lock{m_lock};
++    auto found = m_hosts.find(host);
++    if (found == m_hosts.end())
++    {
++      if (m_config.max_hosts <= m_hosts.size())
++      {
++        // a host with its full allowance is the same as an unknown one
++        for (auto it = m_hosts.begin(); it != m_hosts.end(); )
++        {
++          refill(it->second);
++          it = m_config.burst <= it->second.left ? m_hosts.erase(it) : std::next(it);
++        }
++        if (m_config.max_hosts <= m_hosts.size())
++          return false;
++      }
++      found = m_hosts.emplace(host, allowance{m_config.burst, now}).first;
++    }
++    refill(found->second);
++    if (found->second.left < 1)
++      return false;
++    found->second.left -= 1;
++    return true;
 +  }
 +
 +  void onion_relay::open(const std::string& packet)
 +  {
-+    {
-+      // the same packet twice would let a spy recognise it at a later relay
-+      const std::lock_guard<std::mutex> lock{m_lock};
-+      const std::string id = packet.substr(0, stem::prefix_size);
-+      if (!m_seen.insert(id).second)
-+        return;
-+      m_seen_order.push_back(id);
-+      if (max_seen < m_seen_order.size())
-+      {
-+        m_seen.erase(m_seen_order.front());
-+        m_seen_order.pop_front();
-+      }
-+    }
-+
 +    stem::opened opened;
 +    if (!stem::open(m_self, packet, opened))
 +    {
 +      MDEBUG("Dropping an onion packet that cannot be opened");
 +      return;
++    }
++
++    {
++      // The same packet twice would let a spy recognise it at a later relay. Only packets that could be opened are
++      // remembered, or junk would push the real ones out.
++      const std::lock_guard<std::mutex> lock{m_lock};
++      const std::string id = packet.substr(0, stem::prefix_size);
++      if (!m_seen.insert(id).second)
++        return;
++      m_seen_order.push_back(id);
++      if (m_config.max_seen < m_seen_order.size())
++      {
++        m_seen.erase(m_seen_order.front());
++        m_seen_order.pop_front();
++      }
 +    }
 +
 +    switch (opened.kind)
@@ -1454,10 +1573,10 @@ index 000000000..35dbfdbb2
 +}
 diff --git a/src/p2p/onion_relay.h b/src/p2p/onion_relay.h
 new file mode 100644
-index 000000000..0ad21b674
+index 000000000..2add53d93
 --- /dev/null
 +++ b/src/p2p/onion_relay.h
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,152 @@
 +//! \file Sends own txs through three relays, and relays packets of others. Prototype for simulations.
 +
 +#pragma once
@@ -1526,6 +1645,11 @@ index 000000000..0ad21b674
 +      std::size_t min_relays = 20;
 +      std::size_t enough_relays = 200;                //!< learn slower from here
 +      unsigned threads = 4;
++      //! Packets that one host may send: this many at once, and then one per interval. An honest node needs far fewer.
++      double burst = 20;
++      std::chrono::milliseconds packet_interval{5000};
++      std::size_t max_hosts = 100000;                 //!< remembered for this limit
++      std::size_t max_seen = 1000000;                 //!< packets remembered to refuse them a second time
 +    };
 +
 +    onion_relay(callbacks call, settings config);
@@ -1544,7 +1668,7 @@ index 000000000..0ad21b674
 +    void on_key(const address& where, const crypto::x25519_pubkey& key);
 +    boost::optional<net::onion_stem::key_id> get_key_id(const address& where) const;
 +
-+    void on_packet(std::string packet);
++    void on_packet(const address& from, std::string packet);
 +
 +    //! \return False if there are not enough relays, or the first hop is none. Then the caller has to send it.
 +    bool send(std::string tx, const crypto::hash& id);
@@ -1576,6 +1700,7 @@ index 000000000..0ad21b674
 +    void beat_through(const address& entry);
 +    void give_up_queued();
 +    void open(const std::string& packet);
++    bool is_allowed(const std::string& host); //!< false if `host` sent too many packets
 +    void send_test();
 +    void send_decoy(const address& entry, std::vector<address> peers);
 +    void check_entry();
@@ -1594,6 +1719,8 @@ index 000000000..0ad21b674
 +    std::map<address, crypto::x25519_pubkey> m_keys;
 +    std::map<crypto::hash, pending> m_pending;
 +    std::deque<crypto::hash> m_queue;               //!< waiting for a beat
++    struct allowance { double left; std::chrono::steady_clock::time_point at; };
++    std::map<std::string, allowance> m_hosts;
 +    std::set<std::string> m_seen;
 +    std::deque<std::string> m_seen_order;
 +    std::set<std::string> m_receipts;
@@ -1845,10 +1972,10 @@ index 4a4ac2f38..e0a49a2f6 100644
      using lock_t = std::mutex;
 diff --git a/tests/unit_tests/onion_stem.cpp b/tests/unit_tests/onion_stem.cpp
 new file mode 100644
-index 000000000..d37b8ef47
+index 000000000..639e8c200
 --- /dev/null
 +++ b/tests/unit_tests/onion_stem.cpp
-@@ -0,0 +1,336 @@
+@@ -0,0 +1,419 @@
 +#include <gtest/gtest.h>
 +
 +#include <atomic>
@@ -1857,6 +1984,7 @@ index 000000000..d37b8ef47
 +#include <set>
 +#include <memory>
 +
++#include "crypto/crypto.h"
 +#include "crypto/blake2b.h"
 +#include "net/onion_stem.h"
 +#include "p2p/onion_relay.h"
@@ -1923,13 +2051,13 @@ index 000000000..d37b8ef47
 +      for (unsigned i = 0; i < count; ++i)
 +      {
 +        nodetool::onion_relay::callbacks call;
-+        call.deliver = [this] (const address& to, const stem::key_id& key, const std::string& packet) {
++        call.deliver = [this, i] (const address& to, const stem::key_id& key, const std::string& packet) {
 +          const unsigned n = index.at(to);
 +          if (stem::get_key_id(nodes[n]->key()) != key)
 +            return false;
 +          ++delivered[n];
 +          if (!drop && (!dropper || dropper != n))
-+            nodes[n]->on_packet(packet);
++            nodes[n]->on_packet(make_address(i), packet);
 +          return true;
 +        };
 +        call.with_entry = [this] (std::function<void(const address&)> f) { f(make_address(entry)); };
@@ -1976,6 +2104,7 @@ index 000000000..d37b8ef47
 +    out.test_window = out.learn_interval = std::chrono::milliseconds{0};
 +    out.min_relays = 5;
 +    out.threads = 1;
++    out.packet_interval = std::chrono::milliseconds{1};
 +    return out;
 +  }
 +
@@ -2152,7 +2281,7 @@ index 000000000..d37b8ef47
 +TEST(onion_stem, better_entry)
 +{
 +  const auto peers = first_hops();
-+  // lost[i] of 40 decoys through peer i did not arrive
++  // lost[i] of 40 passed through peer i did not arrive
 +  const auto find = [&] (const std::vector<unsigned>& lost, const unsigned tests = 40) {
 +    nodetool::onion_relay relay{{}, {}};
 +    for (unsigned i = 0; i < lost.size(); ++i)
@@ -2184,4 +2313,85 @@ index 000000000..d37b8ef47
 +  nodetool::onion_relay relay{{}, {}};
 +  const std::string receipt(stem::receipt_size, 'r');
 +  EXPECT_FALSE(relay.has_receipt(receipt));
++}
++
++namespace
++{
++  // One relay that is the exit of every packet, and packets for it.
++  struct test_exit
++  {
++    std::atomic<unsigned> exits{0};
++    std::unique_ptr<nodetool::onion_relay> node;
++
++    explicit test_exit(nodetool::onion_relay::settings config)
++    {
++      config.beat_window = std::chrono::milliseconds{0};
++      nodetool::onion_relay::callbacks call;
++      call.is_known_address = [] (const address&) { return true; };
++      // the next hop is this relay too, until the last layer
++      call.deliver = [this] (const address&, const stem::key_id&, const std::string& packet) { node->on_packet(make_address(1), packet); return true; };
++      call.on_exit_tx = [this] (const std::string&) { ++exits; };
++      node = std::make_unique<nodetool::onion_relay>(call, config);
++      node->start();
++    }
++    ~test_exit() { node->stop(); }
++
++    std::string packet() const
++    {
++      std::array<stem::relay, stem::hops> route;
++      route.fill({nodetool::onion_relay::pack(make_address(1)), node->key()});
++      const std::string tx = "tx";
++      return stem::seal(route, epee::strspan<std::uint8_t>(tx));
++    }
++  };
++}
++
++TEST(onion_stem, junk_does_not_allow_replay)
++{
++  auto config = fast();
++  config.max_seen = 20;
++  config.burst = 1000;
++  test_exit exit{config};
++  const std::string packet = exit.packet();
++  ASSERT_FALSE(packet.empty());
++  exit.node->on_packet(make_address(2), packet);
++  ASSERT_TRUE(wait_for([&] { return exit.exits == 1; }));
++  for (unsigned i = 0; i < 100; ++i)
++  {
++    std::string junk(stem::packet_size, '\0');
++    std::generate(junk.begin(), junk.end(), crypto::random_device{});
++    exit.node->on_packet(make_address(3), junk);
++  }
++  exit.node->on_packet(make_address(2), packet);
++  exit.node->on_packet(make_address(2), exit.packet()); // a new one still works
++  EXPECT_TRUE(wait_for([&] { return exit.exits == 2; }));
++  boost::this_thread::sleep_for(boost::chrono::milliseconds{300});
++  EXPECT_EQ(2, exit.exits);
++}
++
++TEST(onion_stem, too_many_packets_from_one_host)
++{
++  auto config = fast();
++  config.burst = 10;
++  config.packet_interval = std::chrono::hours{1};
++  std::atomic<unsigned> passed{0};
++  nodetool::onion_relay::callbacks call;
++  call.on_exit_tx = [&] (const std::string&) { ++passed; };
++  call.is_known_address = [] (const address&) { return true; };
++  call.deliver = [&] (const address&, const stem::key_id&, const std::string&) { ++passed; return true; }; // passed on
++  config.beat_window = std::chrono::milliseconds{0};
++  nodetool::onion_relay node{call, config};
++  std::array<stem::relay, stem::hops> route;
++  route.fill({nodetool::onion_relay::pack(make_address(1)), node.key()});
++  const std::string tx = "tx";
++  const auto send = [&] (const unsigned from) { node.on_packet(make_address(from), stem::seal(route, epee::strspan<std::uint8_t>(tx))); };
++  for (unsigned i = 0; i < 50; ++i)
++    send(2);
++  for (unsigned i = 0; i < 3; ++i)
++    send(3); // others are not affected
++  node.start();
++  EXPECT_TRUE(wait_for([&] { return passed == 13; }));
++  boost::this_thread::sleep_for(boost::chrono::milliseconds{300});
++  EXPECT_EQ(13, passed);
++  node.stop();
 +}

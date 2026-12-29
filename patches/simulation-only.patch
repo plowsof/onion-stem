@@ -31,14 +31,14 @@ index f04ae553a..5413de9a7 100644
    int success = 0;
  
 diff --git a/src/cryptonote_protocol/cryptonote_protocol_handler.inl b/src/cryptonote_protocol/cryptonote_protocol_handler.inl
-index d6b8f2451..021cec6c0 100644
+index d6b8f2451..576491b80 100644
 --- a/src/cryptonote_protocol/cryptonote_protocol_handler.inl
 +++ b/src/cryptonote_protocol/cryptonote_protocol_handler.inl
 @@ -955,6 +955,7 @@ namespace cryptonote
          continue;
        }
        missing_tx_hashes.push_back(tx_hash);
-+      MLOG_P2P_MESSAGE("SIMTX ann " << tx_hash << " " << context.m_connection_id);
++      MCINFO("simtx", context << "SIMTX ann " << tx_hash << " " << context.m_connection_id);
      }
  
      // Queue missing hashes and request them when the connection is ready.
@@ -47,7 +47,7 @@ index d6b8f2451..021cec6c0 100644
      }
  
 +    if (arg.nonce)
-+      MLOG_P2P_MESSAGE("SIMTX rep " << context.m_connection_id << " " << arg.nonce << " " << arg.txs.size());
++      MCINFO("simtx", context << "SIMTX rep " << context.m_connection_id << " " << arg.nonce << " " << arg.txs.size());
      const bool processing = m_request_manager.start_processing_txs(context.m_connection_id, arg.nonce, arg.txs.size());
      bool req_removed = false;
      epee::unique_scope_guard finish_processing = [&] {
@@ -57,7 +57,7 @@ index d6b8f2451..021cec6c0 100644
        MLOG_P2P_MESSAGE("Including tx " << tx_hash);
 +      if (tx_relay == relay_method::stem)
 +      {
-+        MLOG_P2P_MESSAGE("SIMTX stem " << tx_hash << " " << context.m_connection_id);
++        MCINFO("simtx", context << "SIMTX stem " << tx_hash << " " << context.m_connection_id);
 +#ifdef SIM_TX_SPY
 +        // Simulation only: do not pass it on, and watch who announces it later.
 +        continue;
@@ -71,7 +71,7 @@ index d6b8f2451..021cec6c0 100644
      if (!fluff_txs.empty())
      {
 +      for (const auto &tx_hash : fluff_hashes)
-+        MLOG_P2P_MESSAGE("SIMTX pub " << tx_hash << " " << context.m_connection_id);
++        MCINFO("simtx", context << "SIMTX pub " << tx_hash << " " << context.m_connection_id);
        //TODO: add announce usage here
        arg.dandelionpp_fluff = true;
        arg.txs = std::move(fluff_txs);
@@ -80,7 +80,7 @@ index d6b8f2451..021cec6c0 100644
      req.t = std::move(tx_hashes);
      MLOG_P2P_MESSAGE("Requesting " << req.t.size() << " transactions via NOTIFY_REQUEST_TX_POOL_TXS (nonce=" << req.n << ")");
 +    for (const auto &tx_hash : req.t)
-+      MLOG_P2P_MESSAGE("SIMTX req " << tx_hash << " " << context.m_connection_id << " " << req.n);
++      MCINFO("simtx", context << "SIMTX req " << tx_hash << " " << context.m_connection_id << " " << req.n);
      post_notify<NOTIFY_REQUEST_TX_POOL_TXS>(req, context);
    }
    //-----------------------------------------------------------------------------------------------------------------------
@@ -88,7 +88,7 @@ index d6b8f2451..021cec6c0 100644
    template<class t_core>
    void t_cryptonote_protocol_handler<t_core>::on_connection_close(cryptonote_connection_context &context)
    {
-+    MLOG_P2P_MESSAGE("SIMTX close " << context.m_connection_id);
++    MCINFO("simtx", context << "SIMTX close " << context.m_connection_id);
      const auto is_public_peer = [](const connection_context& peer) {
        return peer.handshake_complete() && peer.m_remote_address.get_zone() == epee::net_utils::zone::public_;
      };
@@ -108,23 +108,22 @@ index 655307a58..7ac830c30 100644
              {
                /* Source is intentionally omitted in debug log for privacy - a
 diff --git a/src/p2p/net_node.inl b/src/p2p/net_node.inl
-index 5b1501d79..31f5b64ea 100644
+index 679ffd51f..533b4176d 100644
 --- a/src/p2p/net_node.inl
 +++ b/src/p2p/net_node.inl
-@@ -3460,7 +3460,10 @@ namespace nodetool
+@@ -3522,7 +3522,10 @@ namespace nodetool
    int node_server<t_payload_net_handler>::handle_onion_packet(int command, COMMAND_ONION_PACKET::request& arg, COMMAND_ONION_PACKET::response& rsp, p2p_connection_context& context)
    {
      if (m_onion && context.m_remote_address.get_zone() == epee::net_utils::zone::public_)
--      m_onion->on_packet(std::move(arg.packet));
 +    {
-+      MCINFO("net.p2p.msg", context << "SIMTX oin <" << epee::to_hex::string(epee::strspan<std::uint8_t>(arg.packet.substr(0, 8))) << ">");
-+      m_onion->on_packet(std::move(arg.packet), context.m_remote_address.host_str());
++      MCINFO("simtx", context << "SIMTX oin <" << epee::to_hex::string(epee::strspan<std::uint8_t>(arg.packet.substr(0, 8))) << ">");
+       m_onion->on_packet(context.m_remote_address, std::move(arg.packet));
 +    }
      return 1;
    }
    //-----------------------------------------------------------------------------------
 diff --git a/src/p2p/onion_relay.cpp b/src/p2p/onion_relay.cpp
-index 35dbfdbb2..fda3e1911 100644
+index 12cab132e..126a93db4 100644
 --- a/src/p2p/onion_relay.cpp
 +++ b/src/p2p/onion_relay.cpp
 @@ -5,9 +5,13 @@
@@ -141,7 +140,7 @@ index 35dbfdbb2..fda3e1911 100644
  #include "misc_log_ex.h"
  
  #undef MONERO_DEFAULT_LOG_CATEGORY
-@@ -30,6 +34,33 @@ namespace nodetool
+@@ -29,6 +33,33 @@ namespace nodetool
        return std::chrono::milliseconds{std::int64_t(std::exponential_distribution<double>{1.0 / average.count()}(random))};
      }
  
@@ -175,7 +174,7 @@ index 35dbfdbb2..fda3e1911 100644
      std::string prefix(const stem::address& where, const std::size_t ipv4, const std::size_t ipv6)
      {
        static constexpr const std::uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
-@@ -39,7 +70,7 @@ namespace nodetool
+@@ -38,7 +69,7 @@ namespace nodetool
    }
  
    onion_relay::onion_relay(callbacks call, settings config)
@@ -184,7 +183,7 @@ index 35dbfdbb2..fda3e1911 100644
        m_lock(), m_keys(), m_pending(), m_queue(), m_seen(), m_seen_order(),
        m_receipts(), m_receipts_order(), m_lost(), m_next_replace()
    {}
-@@ -201,7 +232,7 @@ namespace nodetool
+@@ -200,7 +231,7 @@ namespace nodetool
      return route;
    }
  
@@ -193,16 +192,16 @@ index 35dbfdbb2..fda3e1911 100644
    {
      const auto route = make_route(entry);
      if (!route)
-@@ -210,6 +241,8 @@ namespace nodetool
+@@ -209,6 +240,8 @@ namespace nodetool
        return;
      }
      const std::string packet = stem::seal(*route, epee::strspan<std::uint8_t>(tx));
 +    if (!packet.empty())
-+      MCINFO("net.p2p.msg", "SIMTX osend <" << name(packet) << "> " << what << " " << entry.str());
++      MCINFO("simtx", "SIMTX osend <" << name(packet) << "> " << what << " " << entry.str());
      if (packet.empty() || !m_call.deliver(entry, stem::get_key_id(route->front().key), packet))
        MDEBUG("Could not pass a packet to the first relay");
      else
-@@ -294,7 +327,7 @@ namespace nodetool
+@@ -293,7 +326,7 @@ namespace nodetool
  
      MDEBUG("Sending " << id << " through an onion route");
      after(m_config.retry_min + exponential(m_config.retry_extra), [this, id] { check_tx(id); });
@@ -211,36 +210,41 @@ index 35dbfdbb2..fda3e1911 100644
    }
  
    void onion_relay::check_tx(const crypto::hash& id)
-@@ -317,16 +350,17 @@ namespace nodetool
+@@ -316,6 +349,7 @@ namespace nodetool
      if (done)
        return;
      MDEBUG("No onion route worked for " << id << ", using Dandelion++");
-+    MCINFO("net.p2p.msg", "SIMTX ogiveup <" << id << ">");
++    MCINFO("simtx", "SIMTX ogiveup <" << id << ">");
      m_call.give_up(tx, id);
    }
  
--  void onion_relay::on_packet(std::string packet)
-+  void onion_relay::on_packet(std::string packet, std::string from)
-   {
-     if (packet.size() == stem::packet_size && !m_stopping)
--      boost::asio::post(m_io, [this, packet = std::move(packet)] { open(packet); });
-+      boost::asio::post(m_io, [this, packet = std::move(packet), from = std::move(from)] { open(packet, from); });
+@@ -328,7 +362,7 @@ namespace nodetool
+       MDEBUG("Dropping an onion packet, too many from this host");
+       return;
+     }
+-    boost::asio::post(m_io, [this, packet = std::move(packet)] { open(packet); });
++    boost::asio::post(m_io, [this, packet = std::move(packet), host = from.host_str()] { open(packet, host); });
+   }
+ 
+   bool onion_relay::is_allowed(const std::string& host)
+@@ -363,7 +397,7 @@ namespace nodetool
+     return true;
    }
  
 -  void onion_relay::open(const std::string& packet)
 +  void onion_relay::open(const std::string& packet, const std::string& from)
    {
-     {
-       // the same packet twice would let a spy recognise it at a later relay
-@@ -349,11 +383,40 @@ namespace nodetool
-       return;
+     stem::opened opened;
+     if (!stem::open(m_self, packet, opened))
+@@ -387,11 +421,40 @@ namespace nodetool
+       }
      }
  
 +    // Simulation only: a spy that swallows what it should pass on.
 +    static const bool drops = getenv("SIM_ONION_DROP") != nullptr;
 +    if (drops && opened.kind != stem::type::decoy)
 +    {
-+      MCINFO("net.p2p.msg", "SIMTX odrop <" << name(packet) << ">");
++      MCINFO("simtx", "SIMTX odrop <" << name(packet) << ">");
 +      return;
 +    }
 +
@@ -258,7 +262,7 @@ index 35dbfdbb2..fda3e1911 100644
 +      crypto::random_device random{};
 +      if (std::uniform_real_distribution<double>{}(random) < rate)
 +      {
-+        MCINFO("net.p2p.msg", "SIMTX odrop <" << name(packet) << "> " << (!spy_before ? "first" : *spy_before ? "after-spy" : "after-honest"));
++        MCINFO("simtx", "SIMTX odrop <" << name(packet) << "> " << (!spy_before ? "first" : *spy_before ? "after-spy" : "after-honest"));
 +        return;
 +      }
 +    }
@@ -269,47 +273,38 @@ index 35dbfdbb2..fda3e1911 100644
      {
        const auto next = unpack(opened.next);
 +      if (next)
-+        MCINFO("net.p2p.msg", "SIMTX ofwd <" << name(packet) << "> <" << name(opened.data) << "> " << next->str());
++        MCINFO("simtx", "SIMTX ofwd <" << name(packet) << "> <" << name(opened.data) << "> " << next->str());
        if (!next || !m_call.is_known_address(*next))
        {
          MDEBUG("Dropping an onion packet for an unknown address");
-@@ -369,11 +432,13 @@ namespace nodetool
+@@ -407,11 +470,13 @@ namespace nodetool
        break;
      }
      case stem::type::exit:
-+      MCINFO("net.p2p.msg", "SIMTX oexit <" << name(packet) << ">");
++      MCINFO("simtx", "SIMTX oexit <" << name(packet) << ">");
        MDEBUG("Exit of an onion route, waiting before Dandelion++");
        after(exponential(m_config.exit_delay), [this, tx = std::move(opened.data)] { m_call.on_exit_tx(tx); });
        break;
      case stem::type::decoy:
      {
-+      MCINFO("net.p2p.msg", "SIMTX odecoy <" << name(packet) << ">");
++      MCINFO("simtx", "SIMTX odecoy <" << name(packet) << ">");
        MDEBUG("Got a decoy");
        const std::lock_guard<std::mutex> lock{m_lock};
        if (m_receipts.insert(opened.data).second)
-@@ -435,6 +500,8 @@ namespace nodetool
+@@ -473,6 +538,8 @@ namespace nodetool
          continue;
        std::string receipt;
        const std::string packet = stem::seal(*route, {}, nullptr, &receipt);
 +      if (!packet.empty())
-+        MCINFO("net.p2p.msg", "SIMTX osend <" << name(packet) << "> decoy " << entry.str());
++        MCINFO("simtx", "SIMTX osend <" << name(packet) << "> decoy " << entry.str());
        if (packet.empty())
          return;
        const bool sent = m_call.deliver(entry, stem::get_key_id(route->front().key), packet);
 diff --git a/src/p2p/onion_relay.h b/src/p2p/onion_relay.h
-index 0ad21b674..69cbdeccf 100644
+index 2add53d93..4bf745556 100644
 --- a/src/p2p/onion_relay.h
 +++ b/src/p2p/onion_relay.h
-@@ -84,7 +84,7 @@ namespace nodetool
-     void on_key(const address& where, const crypto::x25519_pubkey& key);
-     boost::optional<net::onion_stem::key_id> get_key_id(const address& where) const;
- 
--    void on_packet(std::string packet);
-+    void on_packet(std::string packet, std::string from = {});
- 
-     //! \return False if there are not enough relays, or the first hop is none. Then the caller has to send it.
-     bool send(std::string tx, const crypto::hash& id);
-@@ -108,14 +108,14 @@ namespace nodetool
+@@ -113,14 +113,14 @@ namespace nodetool
  
      void after(std::chrono::milliseconds delay, std::function<void()> todo);
      boost::optional<std::array<net::onion_stem::relay, net::onion_stem::hops>> make_route(const address& entry, const address* last = nullptr) const;
@@ -323,6 +318,6 @@ index 0ad21b674..69cbdeccf 100644
      void give_up_queued();
 -    void open(const std::string& packet);
 +    void open(const std::string& packet, const std::string& from);
+     bool is_allowed(const std::string& host); //!< false if `host` sent too many packets
      void send_test();
      void send_decoy(const address& entry, std::vector<address> peers);
-     void check_entry();
