@@ -1,0 +1,25 @@
+s6spies | public/sent by minute {12: '6/6', 16: '19/24', 20: '20/24', 24: '18/24', 28: '3/6'} | {'started with a honest first hop': '65/76', 'started with a spy first hop': '1/8'} | first hops replaced 0
+    user-001 monero-seed-001 -> relay-017 (spy) -> miner-001
+    user-002 monero-seed-002 -> relay-019
+    user-003 miner-004 -> relay-018 -> miner-004 -> relay-018 -> relay-008 (spy) -> miner-001
+    user-004 monero-seed-001 -> relay-010
+    user-005 relay-014 -> relay-007 (spy) -> monero-seed-005
+    user-006 monero-seed-001 -> relay-001
+    user-007 relay-011 -> monero-seed-006
+    user-008 monero-seed-005 -> user-009
+    user-009 relay-001 -> relay-004 (spy)
+    user-010 relay-016 (spy)
+=== s6spies
+osend 3814  oexit 65  odecoy 1211  odrop 2489  ogiveup 0  ogivevia 1  
+wheel used:     119 work 
+hop 1: no tickets 40%, spy 43%
+hop 2: no tickets 0%, spy 0%
+hop 3: no tickets 77%, spy 0%
+hop 4: no tickets 0%, spy 0%
+hop 5: no tickets 9%, spy 0%
+hop 6: no tickets 94%, spy 0%
+camps at the end (known, camp, spies in it):       5 38,15,0;      4 39,17,0;      4 38,19,0;      3 38,17,0;
+spies 12 of 39 | txs 84 public 66 | dropped {'after-honest': 1936, 'first': 233, 'after-spy': 320} | end 1860
+('first relay honest', 'by onion') txs 65 named 0 typical wait 74 s
+('first relay spy', 'plain Dandelion++') txs 1 named 0 typical wait 865 s
+{"run": "s6spies", "txs": 52, "open": 39, "packets": {"oin": 13453, "ofwd": 9688, "osend": 3814, "ocamp": 1605, "odecoy": 1211, "ann": 4811, "req": 3628, "pub": 3630, "stem": 231, "oexit": 65, "odrop": 2489, "opick": 119, "oroute": 119}, "through_onion": 51, "gave_up": 0, "until_announced_s": {"median": 73.8, "p95": 244.2}, "14%": {"nodes": 5, "dpp_rule": 2.7, "onion_rule": 0.5, "onion_sure": 0.0, "onion_sure_but_wrong": 0.0}, "35%": {"nodes": 14, "dpp_rule": 3.4, "onion_rule": 3.8, "onion_sure": 0.0, "onion_sure_but_wrong": 0.0}, "49%": {"nodes": 19, "dpp_rule": 3.5, "onion_rule": 2.7, "onion_sure": 0.0, "onion_sure_but_wrong": 0.0}, "droppers": {"nodes": 12, "dpp_rule": 0.0, "onion_rule": 0.0, "onion_sure": 0.0, "onion_sure_but_wrong": 0.0}}

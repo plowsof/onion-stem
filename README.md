@@ -4,15 +4,17 @@
 
 > **Draft and prototype. Do not use it with real money.** It runs in simulations only.
 >
-> **A newer version has six relays, P2Pool tickets and HashWX puzzles: [docs/six-relays.md](docs/six-relays.md).** This page and the proposal still describe the older one with four relays.
+> **The prototype now has six relays, P2Pool tickets and HashWX puzzles: [docs/six-relays.md](docs/six-relays.md).** The 1,000-node results on this page and the [proposal](docs/proposal.md) are from the older version with four relays.
 
-![A transaction's way through four relays](images/journey.gif)
+![A transaction's way through six relays](images/journey.gif)
 
 ## TL;DR
 
 Today your node hands your transaction to one other node. If that node is a spy, it knows it came from you. No timer setting can fix that.
 
-Here your node wraps the transaction in four layers of encryption first. The first relay knows you but not the transaction. The last one knows the transaction but not you. Then Dandelion++ takes over as it does today.
+Here your node wraps the transaction in six layers of encryption first. The first relay knows you but not the transaction. The last one knows the transaction but not you. Then Dandelion++ takes over as it does today.
+
+### Results of the older version with four relays
 
 ![How often spies name the right sender](images/results.png)
 
@@ -32,6 +34,16 @@ Here your node wraps the transaction in four layers of encryption first. The fir
 | Traffic of a node that relays, with 97% of nodes unreachable | about 95 GB per month, each way |
 | Traffic of a node that does not | about 0.7 GB per month upload |
 
+The six-relay version has only run in small networks so far: typically 75 s until a transaction is public. [Results](docs/six-relays.md#results-so-far)
+
+## P2Pool mining picks the hops
+
+![Relays earn tickets by mining, and the tickets decide how often the wheel picks them](images/picks.gif)
+
+Anyone can start many fake relays, so half of the route goes by mining. A relay mines with its own P2Pool and earns tickets, and more tickets mean a bigger slice of the wheel. Two hops go by address instead, so mining alone is not enough either. Hop 1 is the peer your node always keeps. P2Pool itself is not changed.
+
+The proof format of our tickets is based on sech1's zero-fee transaction design. sech1 has not reviewed it.
+
 ## Your transaction hides among decoys
 
 ![A transaction takes the place of a decoy](images/heartbeat.png)
@@ -42,27 +54,27 @@ Here your node wraps the transaction in four layers of encryption first. The fir
 
 A relay cannot check a transaction that it cannot read, so spam must cost something. We use tevador's [HashWX](https://github.com/tevador/hashwx), the successor to Equi-X, which protects Tor's onion services. It is fast to check, and graphics cards gain little from it. A strong computer could still flood a single relay, so relays need limits per connection too. [Details](docs/proposal.md#48-limiting-abuse)
 
-**HashWX is designed but not built yet.** A limit per address is in the prototype.
+**It is in the prototype.** Relays check the puzzles only when they are busy. A spam attack has not been simulated.
 
 ## What does not work yet
 
 **The rule we want to meet: spies must never name you more often than with plain Dandelion++, whatever they do.** We have not shown that for every attack yet.
 
-Known problems:
+Known problems, most of them found with the four-relay version. [The six-relay list](docs/six-relays.md#what-does-not-work-yet) comes on top.
 
 - **Relays that drop packets.** With 35% spies blocking, a typical transaction took 10 minutes and 1 in 10 was not public when the test ended. In a model with even harsher droppers, a single transaction was no safer than with Dandelion++ from 35% spies up. [Test 17](docs/simulations.md#17-1000-nodes-spies-that-block-on-purpose), [test 16](docs/simulations.md#16-when-to-replace-the-first-relay)
 - **Many transactions from one sender.** With 35% spies blocking, 38% of senders were named at least once in about 7 transactions, against 59% with Dandelion++. Spies that follow you for weeks will do better.
 - **Being online.** If a transaction only ever appears while your node is on, that alone points at you over time. Decoys do not hide it.
 - **Spam** from many addresses has not been tested.
 - **A few early users.** It only protects when most honest nodes relay. [Why](docs/proposal.md#7-deployment)
-- **Fake relay keys.** The defence is designed but not built.
+- **Fake relay keys.** Nodes now compare keys with three peers. No attack on that has been simulated.
 
 Not tested yet:
 
 - **Delays.** Spies could hold packets back, or surround a relay with their own, to make one packet stand out.
 - **Replayed and marked packets.** Relays reject both, and [unit tests](docs/simulations.md#19-replays-floods-and-restarts) check it, but no attack on a whole network has been simulated.
 - **Framing.** Spies could drop packets so that your node leaves an honest first relay for another one. The rule against it has only been tried in a model, because our runs are too short for a replacement.
-- **Several transactions at once.** They wait in line, one per 2 minutes, and we have not studied what the exits learn.
+- **Several transactions at once.** They wait in line, and we have not studied what the exits learn.
 - **Going offline.** If your node stops before a transaction is public, nobody else can resend it. Saving it over a restart is not built.
 - **An observer of the internet itself,** such as a large provider, is outside the goals.
 
@@ -83,8 +95,10 @@ The patch is for `monerod` at commit [83d90c7cc](https://github.com/monero-proje
 ```
 git clone --recursive https://github.com/monero-project/monero && cd monero
 git checkout 83d90c7cc && git submodule update --init --recursive
-git apply ../onion-stem/patches/onion-stem.patch
+git submodule add https://github.com/tevador/hashwx external/hashwx
+git -C external/hashwx checkout 74b567a31276a4c5d7cb232a5b7639467f49f961
+git apply ../onion-stem/patches/six-relays/onion-stem.patch
 make release-test
 ```
 
-`monerod --onion-stem` turns it on. It needs other nodes that run it, so use a private test network. `sims/small-net.sh` starts one with 10 nodes.
+`monerod --onion-stem` turns it on. It needs other nodes that run it, so use a private test network. `sims/six-relays/small-net6.sh` starts one with 12 nodes. The older version is `patches/onion-stem.patch`.

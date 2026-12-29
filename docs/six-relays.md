@@ -10,7 +10,7 @@ This is newer than the [proposal](proposal.md), which still describes four relay
 - **Trusted camp.** Relays that passed decoys on together form a camp, and transactions only use that camp. Spies that refuse honest relays end up outside.
 - **Daily keys**, kept over a restart.
 - **HashWX puzzles** in every packet, one per relay. A relay only checks them when it is busy. Making a packet took 0.6 s of one laptop core, checking it 12 µs.
-- **A first hop that drops packets** is replaced after 10 lost beats, once there is a camp.
+- **A first hop that drops packets** should be replaced after 10 beats, once there is a camp. This does not work in a network yet.
 
 ## Results so far
 
@@ -22,8 +22,9 @@ This is newer than the [proposal](proposal.md), which still describes four relay
 | [Top 5 relays taken over](../results/six-relays/top-5-taken-over.txt), 12 of 39 relays watch, with 37% of the tickets | 83 of 84 | 5 of 83 | Never with more than 90% certainty |
 | [Blocking spies](../results/six-relays/blocking-spies-1.txt), 12 of 39 relays, about a third of the tickets | **29 of 84** | 2 of 29 | Camps formed too slowly, and some transactions got stuck |
 | [The same after the first fixes](../results/six-relays/blocking-spies-2-camp-fixes.txt) | 55 of 84 | 2 of 55 | Camps for 90% of senders by minute 18, without spies |
+| [With the check of the first hop](../results/six-relays/blocking-spies-3-first-hop-check.txt) | 66 of 84 | 0 of 66 | First hop honest: 65 of 76. First hop a spy: 1 of 8 |
 
-The last fix, for a first hop that drops packets, is in the patch, but its network test is still running.
+The last fix is meant to replace a first hop that drops packets. **It never did so in this run.** One sender kept a spy as first hop to the end. The better result comes at least partly from luck: only 1 of 10 senders started with a spy, against 4 of 10 before.
 
 **12 real nodes, no simulator, real puzzles:** 3 of 3 transactions arrived through six relays on the first try, public after 48, 72 and 83 s. Tickets were assigned and there was no real proof of work.
 
