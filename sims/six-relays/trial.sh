@@ -2,7 +2,7 @@
 # In the container: unpack the package once, then run each named trial.
 set -u; cd /root
 [ -e /root/monerosim/run_sim.sh ] || tar -C / --no-same-owner --no-overwrite-dir -xf /sim/layer.tar
-install -m 755 /build/bin/monerod /root/.monerosim/bin/monerod-onionsim; /root/.monerosim/bin/monerod-onionsim --version
+install -m 755 ${BIN:-/build/bin/monerod} /root/.monerosim/bin/monerod-onionsim; /root/.monerosim/bin/monerod-onionsim --version
 ulimit -n "$(ulimit -Hn)"; ulimit -n
 export MONEROSIM_READY_CHAIN=/root/ready MONEROSIM_SKIP_MONERO_CHECK=1; mkdir -p /sim/out; cd /root/monerosim
 for v in "$@"; do

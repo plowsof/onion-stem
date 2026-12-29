@@ -14,6 +14,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "txrelay-v2-sim"))
 from analyze import pct, ts
+import os; HOPS = int(os.environ.get("HOPS", 6))  # relays on a route
 SIM = re.compile(r"(?:\[([\d.]+):\d+ (\w+)\] )?SIMTX (\w+) <([0-9a-f]+)>(?: (\S+))?")
 SENT = re.compile(r"\[RPC.*added to pool: txid <([0-9a-f]{64})>")
 BEAT, HOP = 120., .02
@@ -51,7 +52,7 @@ class Run:
             if a not in s.up: sends[peer][n] += 1      # its own packets: which first hop gets them
         s.entry = {p: max(d, key=d.get) for p, d in sends.items()}
         s.inn = {n: sorted(v) for n, v in inn.items()}; s.int = {n: [x[0] for x in v] for n, v in s.inn.items()}
-        end = max(x[0] for v in s.inn.values() for x in v)
+        end = max((x[0] for v in s.inn.values() for x in v), default=0)
         s.wait = {}                                     # a relay's average wait at its load, which spies can work out
         for n, v in s.inn.items(): s.wait[n] = min(s.W, max(3., 5 * 600 / max(1, len(v) * 600 / max(600, end - v[0][0]))))
         s.first = {k: {h: sorted((t, n, p) for (n, p), t in d.items()) for h, d in v.items()} for k, v in first.items()}
@@ -98,10 +99,10 @@ class Run:
         out, memo = {}, {} if memo is None else memo; sender = s.sent[h][0]
         dpp = next((p for k in ("stem", "ann") for _, n, p in s.first[k].get(h, ()) if n in spies and p not in spies), None)
         at = next(((t, a) for t, n, a in sorted(s.exit_of.get(h, ())) if n in spies), None)
-        if at: out = s.source(at[1], spies, 5, memo)
+        if at: out = s.source(at[1], spies, HOPS - 1, memo)
         else:
             row = next(((t, p) for t, n, p in s.first["stem"].get(h, ()) if n in spies and p not in spies), None)
-            if row: out = s.behind(row[1], row[0], None, s.X, spies, 6, memo)
+            if row: out = s.behind(row[1], row[0], None, s.X, spies, HOPS, memo)
         best = max(out, key=out.get) if out else None
         return dpp == sender, best == sender, best == sender and out[best] > .9, best not in (None, sender) and out[best] > .9
 

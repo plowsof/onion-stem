@@ -134,7 +134,7 @@ index 1892df178..034a69099 100644
    {
      /* Push all outgoing transactions to this function. The behavior needs to
 diff --git a/src/cryptonote_protocol/levin_notify.cpp b/src/cryptonote_protocol/levin_notify.cpp
-index 25b4b0236..655307a58 100644
+index 25b4b0236..59f27e818 100644
 --- a/src/cryptonote_protocol/levin_notify.cpp
 +++ b/src/cryptonote_protocol/levin_notify.cpp
 @@ -273,6 +273,7 @@ namespace levin
@@ -153,7 +153,7 @@ index 25b4b0236..655307a58 100644
        std::deque<noise_channel> channels;  //!< Never touch after init; only update elements on `noise_channel.strand`
        std::atomic<std::size_t> connection_count; //!< Only update in strand, can be read at any time
        std::uint32_t flush_callbacks;             //!< Number of active fluff flush callbacks queued
-@@ -570,6 +572,46 @@ namespace levin
+@@ -570,6 +572,56 @@ namespace levin
        }
      };
  
@@ -178,12 +178,21 @@ index 25b4b0236..655307a58 100644
 +        return true;
 +      });
 +
++      // Nodes with enough peers drop a synced one every 101 s to look for longer chains, but never an anchor. Without this
++      // the first hop of own txs would change many times a day, and each change is a new chance to get a spy.
++      const auto keep = [&zone] (const boost::uuids::uuid& id) {
++        zone.p2p->for_connection(id, [] (detail::p2p_context& context) { context.m_anchor = true; return true; });
++      };
++
 +      for (const auto& address : zone.own_stems)
 +      {
 +        for (const auto& out : outs)
 +        {
 +          if (out.first == address)
++          {
++            keep(out.second);
 +            return out;
++          }
 +        }
 +      }
 +
@@ -194,13 +203,14 @@ index 25b4b0236..655307a58 100644
 +      if (CRYPTONOTE_DANDELIONPP_OWN_STEMS <= zone.own_stems.size())
 +        zone.own_stems.pop_back(); // keep the oldest, they are the most likely to be long-lived
 +      zone.own_stems.push_back(chosen.first);
++      keep(chosen.second);
 +      return chosen;
 +    }
 +
      //! Checks fluff status for this node, and then does stem or fluff for txes
      struct dandelionpp_notify
      {
-@@ -591,7 +633,7 @@ namespace levin
+@@ -591,7 +643,7 @@ namespace levin
            core_->on_transactions_relayed(epee::to_span(txs_), relay_method::stem);
            for (int tries = 2; 0 < tries; tries--)
            {
@@ -209,7 +219,7 @@ index 25b4b0236..655307a58 100644
              if (!destination.is_nil() && make_payload_send_txs(*zone_->p2p, std::vector<blobdata>{txs_}, destination, zone_->pad_txs, false))
              {
                /* Source is intentionally omitted in debug log for privacy - a
-@@ -827,6 +869,32 @@ namespace levin
+@@ -827,6 +879,40 @@ namespace levin
      });
    }
  
@@ -231,6 +241,14 @@ index 25b4b0236..655307a58 100644
 +    if (!zone_)
 +      return;
 +    boost::asio::dispatch(zone_->strand, [zone = zone_, old, peer] {
++      if (zone->p2p)
++      {
++        zone->p2p->foreach_connection([&old] (detail::p2p_context& context) {
++          if (!context.m_is_income && context.m_remote_address == old)
++            context.m_anchor = false;
++          return true;
++        });
++      }
 +      auto& stems = zone->own_stems;
 +      stems.erase(std::remove_if(stems.begin(), stems.end(), [&] (const auto& a) { return a == old || a == peer; }), stems.end());
 +      stems.insert(stems.begin(), peer);
@@ -723,20 +741,21 @@ index 000000000..164ed4bc8
 +} // onion_stem
 +} // net
 diff --git a/src/p2p/net_node.cpp b/src/p2p/net_node.cpp
-index 355eb8074..feaa4f3b3 100644
+index 355eb8074..d4b3b3c8e 100644
 --- a/src/p2p/net_node.cpp
 +++ b/src/p2p/net_node.cpp
-@@ -169,6 +169,8 @@ namespace nodetool
+@@ -169,6 +169,9 @@ namespace nodetool
      const command_line::arg_descriptor<bool> arg_no_sync = {"no-sync", "Don't synchronize the blockchain with other peers", false};
      const command_line::arg_descriptor<bool> arg_enable_dns_blocklist = {"enable-dns-blocklist", "Apply realtime blocklist from DNS", false};
  
 +    const command_line::arg_descriptor<std::string> arg_onion_p2pool_api = {"onion-p2pool-api", "P2Pool's --data-api folder, needed to mine relay tickets safely", ""};
-+    const command_line::arg_descriptor<bool> arg_onion_stem = {"onion-stem", "Experimental, only for simulations: send own txs through four relays before Dandelion++, and relay for others"};
++    const command_line::arg_descriptor<bool> arg_onion_tickets = {"onion-tickets", "Experimental: pick some of the relays by P2Pool mining, and with --onion-p2pool-api mine relay tickets. Everyone can then see that this address mines"};
++    const command_line::arg_descriptor<bool> arg_onion_stem = {"onion-stem", "Experimental, only for simulations: send own txs through several relays before Dandelion++, and relay for others"};
      const command_line::arg_descriptor<bool>        arg_no_igd  = {"no-igd", "Disable UPnP port mapping"};
      const command_line::arg_descriptor<std::string> arg_igd = {"igd", "UPnP port mapping (disabled)", "disabled"};
      const command_line::arg_descriptor<bool>        arg_p2p_use_ipv6  = {"p2p-use-ipv6", "Enable IPv6 for p2p", false};
 diff --git a/src/p2p/net_node.h b/src/p2p/net_node.h
-index 4dfe23291..1d1c51631 100644
+index 4dfe23291..84c9208e6 100644
 --- a/src/p2p/net_node.h
 +++ b/src/p2p/net_node.h
 @@ -57,6 +57,7 @@
@@ -790,28 +809,30 @@ index 4dfe23291..1d1c51631 100644
  
  
      //----------------- levin_commands_handler -------------------------------------------------------------
-@@ -540,6 +561,10 @@ namespace nodetool
+@@ -540,6 +561,11 @@ namespace nodetool
      std::map<epee::net_utils::zone, network_zone> m_network_zones;
  
      pending_pingbacks m_pending_pingbacks;
 +    std::unique_ptr<onion_relay> m_onion; //!< only with --onion-stem
 +    boost::mutex m_onion_entry_lock;
 +    std::string m_onion_p2pool_api;
++    bool m_onion_tickets = false;
 +    boost::optional<epee::net_utils::network_address> m_onion_entry; //!< the first hop of own txs, kept over a restart
  
      std::map<std::string, time_t> m_conn_fails_cache;
      epee::critical_section m_conn_fails_cache_lock;
-@@ -584,6 +609,8 @@ namespace nodetool
+@@ -584,6 +610,9 @@ namespace nodetool
      extern const command_line::arg_descriptor<std::vector<std::string> > arg_anonymous_inbound;
      extern const command_line::arg_descriptor<std::string> arg_ban_list;
      extern const command_line::arg_descriptor<bool> arg_p2p_hide_my_port;
 +    extern const command_line::arg_descriptor<bool> arg_onion_stem;
 +    extern const command_line::arg_descriptor<std::string> arg_onion_p2pool_api;
++    extern const command_line::arg_descriptor<bool> arg_onion_tickets;
      extern const command_line::arg_descriptor<bool> arg_no_sync;
      extern const command_line::arg_descriptor<bool> arg_enable_dns_blocklist;
  
 diff --git a/src/p2p/net_node.inl b/src/p2p/net_node.inl
-index 5e60d01e4..43fead625 100644
+index 5e60d01e4..b68449b01 100644
 --- a/src/p2p/net_node.inl
 +++ b/src/p2p/net_node.inl
 @@ -31,6 +31,8 @@
@@ -831,27 +852,29 @@ index 5e60d01e4..43fead625 100644
  #include "storages/levin_abstract_invoke2.h"
  #include "cryptonote_core/cryptonote_core.h"
  #include "net/parse.h"
-@@ -279,6 +282,8 @@ namespace nodetool
+@@ -279,6 +282,9 @@ namespace nodetool
      command_line::add_arg(desc, arg_anonymous_inbound);
      command_line::add_arg(desc, arg_ban_list);
      command_line::add_arg(desc, arg_p2p_hide_my_port);
 +    command_line::add_arg(desc, arg_onion_stem);
 +    command_line::add_arg(desc, arg_onion_p2pool_api);
++    command_line::add_arg(desc, arg_onion_tickets);
      command_line::add_arg(desc, arg_no_sync);
      command_line::add_arg(desc, arg_enable_dns_blocklist);
      command_line::add_arg(desc, arg_no_igd);
-@@ -1267,6 +1272,10 @@ namespace nodetool
+@@ -1267,6 +1273,11 @@ namespace nodetool
      if(m_external_port)
        MDEBUG("External port defined as " << m_external_port);
  
-+    m_onion_p2pool_api = command_line::get_arg(vm, arg_onion_p2pool_api);
++    m_onion_tickets = command_line::get_arg(vm, arg_onion_tickets);
++    m_onion_p2pool_api = m_onion_tickets ? command_line::get_arg(vm, arg_onion_p2pool_api) : std::string{};
 +    if (command_line::get_arg(vm, arg_onion_stem) && !m_offline && public_zone.m_connect == &public_connect)
 +      init_onion_relay();
 +
      return res;
    }
    //-----------------------------------------------------------------------------------
-@@ -1317,6 +1326,9 @@ namespace nodetool
+@@ -1317,6 +1328,9 @@ namespace nodetool
        if (zone.first != epee::net_utils::zone::public_)
          schedule_anonymous_peer_sync(zone.second);
  
@@ -861,7 +884,7 @@ index 5e60d01e4..43fead625 100644
      //here you can set worker threads count
      int thrds_count = 10;
      boost::thread::attributes attrs;
-@@ -1346,6 +1358,8 @@ namespace nodetool
+@@ -1346,6 +1360,8 @@ namespace nodetool
    {
      m_pending_pingbacks.stop();
      kill();
@@ -870,7 +893,7 @@ index 5e60d01e4..43fead625 100644
  
      if (!m_offline)
      {
-@@ -1379,6 +1393,7 @@ namespace nodetool
+@@ -1379,6 +1395,7 @@ namespace nodetool
        MWARNING("Failed to save config to file " << state_file_path);
        return false;
      }
@@ -878,7 +901,7 @@ index 5e60d01e4..43fead625 100644
      CATCH_ENTRY_L0("node_server::store", false);
      return true;
    }
-@@ -1392,6 +1407,8 @@ namespace nodetool
+@@ -1392,6 +1409,8 @@ namespace nodetool
        return true;
      }
      m_pending_pingbacks.stop();
@@ -887,7 +910,7 @@ index 5e60d01e4..43fead625 100644
      MDEBUG("[node] stopping server payload handler");
      m_payload_handler.stop();
  
-@@ -1467,6 +1484,8 @@ namespace nodetool
+@@ -1467,6 +1486,8 @@ namespace nodetool
          add_host_fail(context.m_remote_address);
          return;
        }
@@ -896,7 +919,7 @@ index 5e60d01e4..43fead625 100644
        hsh_result = true;
        if(!just_take_peerlist)
        {
-@@ -2507,6 +2526,32 @@ namespace nodetool
+@@ -2507,6 +2528,32 @@ namespace nodetool
      if (origin != enet::zone::invalid)
        return send(*m_network_zones.begin()); // send all txs received via p2p over public network
  
@@ -929,7 +952,7 @@ index 5e60d01e4..43fead625 100644
      if (m_network_zones.size() <= 2)
        return send(*m_network_zones.rbegin()); // see static asserts below; sends over anonymity network iff enabled
  
-@@ -2856,6 +2901,7 @@ namespace nodetool
+@@ -2856,6 +2903,7 @@ namespace nodetool
      for (const auto &e: rsp.local_peerlist_new)
        context.sent_addresses.insert(e.adr);
      get_local_node_data(rsp.node_data, zone);
@@ -937,7 +960,7 @@ index 5e60d01e4..43fead625 100644
      m_payload_handler.get_payload_sync_data(rsp.payload_data);
      LOG_DEBUG_CC(context, "COMMAND_HANDSHAKE");
      return 1;
-@@ -3306,4 +3352,350 @@ namespace nodetool
+@@ -3306,4 +3354,354 @@ namespace nodetool
        return {std::move(con)};
      return boost::none;
    }
@@ -1099,6 +1122,10 @@ index 5e60d01e4..43fead625 100644
 +      config.ticket_interval = std::chrono::seconds{20};
 +      config.ticket_difficulty = call.tickets.min_difficulty = 5000;
 +    }
++    if (m_onion_tickets)
++      config.min_total_work = 100 * config.ticket_difficulty;
++    else
++      config.ticket_interval = std::chrono::milliseconds{0}; // no wheel by work, so no tickets either
 +    m_onion.reset(new onion_relay{std::move(call), config});
 +    load_onion_entry();
 +  }
@@ -1290,10 +1317,10 @@ index 5e60d01e4..43fead625 100644
  }
 diff --git a/src/p2p/onion_relay.cpp b/src/p2p/onion_relay.cpp
 new file mode 100644
-index 000000000..64703c171
+index 000000000..97f8d9db0
 --- /dev/null
 +++ b/src/p2p/onion_relay.cpp
-@@ -0,0 +1,1257 @@
+@@ -0,0 +1,1286 @@
 +#include "onion_relay.h"
 +
 +#include <boost/asio/executor_work_guard.hpp>
@@ -1726,19 +1753,24 @@ index 000000000..64703c171
 +    return route;
 +  }
 +
-+  void onion_relay::send_through(const address& entry, const std::string& tx)
++  bool onion_relay::send_through(const address& entry, const std::string& tx)
 +  {
 +    const auto route = make_route(entry);
 +    if (!route)
 +    {
 +      MDEBUG("No onion route");
-+      return;
++      return false;
 +    }
 +    const std::string packet = stem::seal(*route, epee::strspan<std::uint8_t>(tx), nullptr, nullptr, m_config.puzzle);
 +    if (packet.empty() || !m_call.deliver(entry, stem::get_key_id(route->front().key), packet))
++    {
 +      MDEBUG("Could not pass a packet to the first relay");
-+    else
-+      MDEBUG("Passed a packet to the first relay");
++      return false;
++    }
++    MDEBUG("Passed a packet to the first relay");
++    // routes only leave the first hop out of the camp, once there is one
++    const std::lock_guard<std::mutex> lock{m_lock};
++    return trusted_camp_locked(std::chrono::steady_clock::now()).count(route->back().key) != 0;
 +  }
 +
 +  bool onion_relay::send(std::string tx, const crypto::hash& id)
@@ -1751,7 +1783,7 @@ index 000000000..64703c171
 +        return true;
 +      if (m_keys.size() < m_config.min_relays || max_pending <= m_pending.size())
 +        return false;
-+      m_pending.emplace(id, pending{std::move(tx), 0, 0});
++      m_pending.emplace(id, pending{std::move(tx), 0, 0, boost::none});
 +      m_queue.push_back(id);
 +      m_fast_until = std::max(m_fast_until, std::chrono::steady_clock::now() + m_config.fast_phase);
 +    }
@@ -1853,7 +1885,11 @@ index 000000000..64703c171
 +
 +    MDEBUG("Sending " << id << " through an onion route");
 +    after(m_config.retry_min + exponential(m_config.retry_extra), [this, id] { check_tx(id); });
-+    send_through(entry, tx);
++    const bool by_camp = send_through(entry, tx);
++    const std::lock_guard<std::mutex> lock{m_lock};
++    const auto found = m_pending.find(id);
++    if (found != m_pending.end())
++      found->second.entry = boost::make_optional(by_camp, entry);
 +  }
 +
 +  void onion_relay::check_tx(const crypto::hash& id)
@@ -1861,6 +1897,16 @@ index 000000000..64703c171
 +    const bool done = m_call.is_public(id);
 +    std::string tx;
 +    unsigned rounds = 0;
++    boost::optional<address> tested;
++    {
++      const std::lock_guard<std::mutex> lock{m_lock};
++      const auto found = m_pending.find(id);
++      if (found == m_pending.end())
++        return;
++      tested.swap(found->second.entry);
++    }
++    if (tested)
++      on_camp_result(*tested, done); // a tx says as much about the first hop as a decoy
 +    {
 +      const std::lock_guard<std::mutex> lock{m_lock};
 +      const auto found = m_pending.find(id);
@@ -1924,7 +1970,7 @@ index 000000000..64703c171
 +    }
 +    MWARNING("No onion route worked for " << id << " and the first hop loses packets, trying again");
 +    const std::lock_guard<std::mutex> lock{m_lock};
-+    m_pending.emplace(id, pending{std::move(tx), 0, rounds});
++    m_pending.emplace(id, pending{std::move(tx), 0, rounds, boost::none});
 +    m_queue.push_front(id);
 +  }
 +
@@ -2123,6 +2169,16 @@ index 000000000..64703c171
 +  void onion_relay::send_decoy(const address& entry, std::vector<address> peers, const bool explore)
 +  {
 +    std::shuffle(peers.begin(), peers.end(), crypto::random_device{});
++    if (!explore)
++    {
++      // To a trusted peer if there is one: txs end at trusted relays too, and only such a decoy tests the first hop
++      const std::lock_guard<std::mutex> lock{m_lock};
++      const auto camp = trusted_camp_locked(std::chrono::steady_clock::now());
++      std::stable_partition(peers.begin(), peers.end(), [&] (const address& peer) {
++        const auto known = m_keys.find(peer);
++        return known != m_keys.end() && camp.count(known->second);
++      });
++    }
 +    for (const address& last : peers)
 +    {
 +      if (last == entry)
@@ -2553,10 +2609,10 @@ index 000000000..64703c171
 +}
 diff --git a/src/p2p/onion_relay.h b/src/p2p/onion_relay.h
 new file mode 100644
-index 000000000..d56566fb5
+index 000000000..e34e74f8f
 --- /dev/null
 +++ b/src/p2p/onion_relay.h
-@@ -0,0 +1,286 @@
+@@ -0,0 +1,290 @@
 +//! \file Sends own txs through three relays, and relays packets of others. Prototype for simulations.
 +
 +#pragma once
@@ -2569,6 +2625,7 @@ index 000000000..d56566fb5
 +#include <cstdint>
 +#include <deque>
 +#include <functional>
++#include <limits>
 +#include <map>
 +#include <mutex>
 +#include <set>
@@ -2684,9 +2741,11 @@ index 000000000..d56566fb5
 +      std::chrono::milliseconds ticket_life{std::chrono::hours{24}};
 +      std::chrono::milliseconds ticket_interval{600000};
 +      std::chrono::milliseconds own_ticket_wait{60000}; //!< own tickets are shared once this old, after their job ended //!< ask one relay for its tickets, 0 for never
-+      //! Relays 2 and later are picked by proven work once all tickets together show this much. Before that, at random
++      //! Off by default: relays are picked evenly by /24, because a relay with tickets shows everyone that its address mines.
++      //! With `--onion-tickets`, `work_hops` are picked by proven work once all tickets together show this much. Before that
 +      //! by /24, so that a few miners do not carry all traffic while tickets are rare.
-+      std::uint64_t min_total_work = 1000000000;
++      static constexpr const std::uint64_t never = std::numeric_limits<std::uint64_t>::max();
++      std::uint64_t min_total_work = never;
 +      //! Hops picked by work, the others evenly by address. The first is the kept peer. The last goes by address, because
 +      //! decoys end at an own peer, which often has no tickets.
 +      std::array<bool, net::onion_stem::hops> work_hops{{false, true, false, true, true, false}};
@@ -2764,10 +2823,11 @@ index 000000000..d56566fb5
 +      std::string tx;
 +      unsigned tries;
 +      unsigned rounds;
++      boost::optional<address> entry; //!< set if every relay after this first hop was trusted at the last try
 +    };
 +
 +    void after(std::chrono::milliseconds delay, std::function<void()> todo);
-+    void send_through(const address& entry, const std::string& tx);
++    bool send_through(const address& entry, const std::string& tx); //!< \return True if every relay after the first is trusted
 +    void check_tx(const crypto::hash& id);
 +    //! Call `todo` at a random moment in every `window`. The moment does not depend on what there is to send.
 +    void every(std::chrono::milliseconds window, std::function<void()> todo);
@@ -3681,7 +3741,7 @@ index 512a60630..a5d33fbdf 100644
    long_term_block_weight.cpp
    license.cpp
 diff --git a/tests/unit_tests/levin.cpp b/tests/unit_tests/levin.cpp
-index b2acaa76d..a10ae435e 100644
+index b2acaa76d..15ea64bba 100644
 --- a/tests/unit_tests/levin.cpp
 +++ b/tests/unit_tests/levin.cpp
 @@ -191,13 +191,13 @@ namespace
@@ -3700,7 +3760,19 @@ index b2acaa76d..a10ae435e 100644
              context.m_state = cryptonote::cryptonote_connection_context::state_normal;
          }
  
-@@ -369,14 +369,21 @@ namespace
+@@ -223,6 +223,11 @@ namespace
+             return context.m_connection_id;
+         }
+ 
++        bool is_anchor() const noexcept
++        {
++            return context.m_anchor;
++        }
++
+         bool is_incoming() const noexcept
+         {
+             return context.m_is_income;
+@@ -369,14 +374,21 @@ namespace
  
          cryptonote::levin::connections& get_connections() noexcept { return *connections_; }
  
@@ -3724,7 +3796,7 @@ index b2acaa76d..a10ae435e 100644
          std::shared_ptr<cryptonote::levin::notify> make_notifier(const std::size_t noise_size, bool is_public, bool pad_txs)
          {
              epee::byte_slice noise = nullptr;
-@@ -2177,6 +2184,75 @@ TEST_F(levin_notify, stem_mappings)
+@@ -2177,6 +2189,92 @@ TEST_F(levin_notify, stem_mappings)
      EXPECT_EQ(CRYPTONOTE_DANDELIONPP_STEMS, used.size());
  }
  
@@ -3766,8 +3838,24 @@ index b2acaa76d..a10ae435e 100644
 +        io_service_.poll();
 +    };
 +
++    // only the peer in use is protected from being dropped in the search for longer chains
++    const auto only_anchor = [&]
++    {
++        std::size_t anchor = contexts_.size();
++        for (std::size_t i = 0; i < contexts_.size(); ++i)
++        {
++            if (contexts_[i]->is_anchor())
++            {
++                EXPECT_EQ(contexts_.size(), anchor);
++                anchor = i;
++            }
++        }
++        return anchor;
++    };
++
 +    const std::size_t first = send();
 +    ASSERT_GT(12u, first);
++    EXPECT_EQ(first, only_anchor());
 +    for (unsigned i = 0; i < 30; ++i)
 +    {
 +        new_epoch();
@@ -3778,6 +3866,7 @@ index b2acaa76d..a10ae435e 100644
 +    remove_connection(first);
 +    const std::size_t second = send();
 +    ASSERT_GT(11u, second);
++    EXPECT_EQ(second, only_anchor());
 +    for (unsigned i = 0; i < 30; ++i)
 +    {
 +        new_epoch();
@@ -3818,10 +3907,10 @@ index 4a4ac2f38..c7f34047f 100644
      using lock_t = std::mutex;
 diff --git a/tests/unit_tests/onion_stem.cpp b/tests/unit_tests/onion_stem.cpp
 new file mode 100644
-index 000000000..41a70ea72
+index 000000000..7dfb5cab5
 --- /dev/null
 +++ b/tests/unit_tests/onion_stem.cpp
-@@ -0,0 +1,952 @@
+@@ -0,0 +1,996 @@
 +#include <gtest/gtest.h>
 +
 +#include <atomic>
@@ -4773,6 +4862,50 @@ index 000000000..41a70ea72
 +  EXPECT_TRUE(run(true, 1).empty());
 +  EXPECT_TRUE(run(true, -1).empty()); // no answers say nothing
 +  EXPECT_TRUE(run(false, 0).empty()); // without a camp, others could have dropped them
++}
++
++TEST(onion_stem, work_counts_only_when_asked)
++{
++  nodetool::onion_relay relay{{}, {}};
++  std::vector<stem::keypair> keys;
++  for (unsigned i = 0; i < 40; ++i)
++  {
++    keys.push_back(stem::keypair::make());
++    relay.on_key(make_address(i), keys.back().key);
++  }
++  relay.add_unchecked_work(keys[6].key, 1000000000000);
++  unsigned picked = 0;
++  for (unsigned n = 0; n < 1000; ++n)
++  {
++    const auto route = relay.make_route(make_address(1));
++    ASSERT_TRUE(bool(route));
++    for (std::size_t h = 1; h < route->size(); ++h)
++      picked += std::memcmp((*route)[h].key.data, keys[6].key.data, sizeof(keys[6].key.data)) == 0;
++  }
++  EXPECT_LT(80u, picked); // 5 of 39 places, so about 128
++  EXPECT_GT(180u, picked);
++}
++
++TEST(onion_stem, lost_txs_also_show_that_the_first_hop_drops)
++{
++  auto config = fast();
++  config.min_camp = 8;
++  config.tries = 1000;
++  const auto run = [&] (const bool camp) {
++    lonely_node net{config}; // decoys get no answer here, so only the tx counts
++    std::vector<crypto::x25519_pubkey> route;
++    for (unsigned i = 3; i < net.relays.size(); ++i)
++      route.push_back(net.relays[i].key);
++    if (camp)
++      net.node->on_route_arrived(route);
++    net.node->start();
++    EXPECT_TRUE(net.node->send(std::string(3000, 't'), crypto::hash{{1}}));
++    const bool replaced = wait_for([&] { const std::lock_guard<std::mutex> guard{net.lock}; return !net.replaced_by.empty(); });
++    net.node->stop();
++    return replaced;
++  };
++  EXPECT_TRUE(run(true));
++  EXPECT_FALSE(run(false));
 +}
 diff --git a/tests/unit_tests/onion_ticket.cpp b/tests/unit_tests/onion_ticket.cpp
 new file mode 100644

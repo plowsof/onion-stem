@@ -4,20 +4,27 @@
 
 > **Draft and prototype. Do not use it with real money.** It runs in simulations only.
 >
-> **The prototype now has six relays, P2Pool tickets and HashWX puzzles: [docs/six-relays.md](docs/six-relays.md).** The 1,000-node results on this page and the [proposal](docs/proposal.md) are from the older version with four relays.
+> **The prototype has six relays and HashWX puzzles, and P2Pool tickets as an option: [docs/six-relays.md](docs/six-relays.md).** The [proposal](docs/proposal.md) still describes the older version with four relays.
 
-## The biggest open problem: miners would have to show themselves
+## Results: 49% spies, 1,000 nodes
 
-The prototype picks three of the six relays by P2Pool mining. For that, a relay publishes its address together with proof of how much was mined for it.
+![How often spies name the sender, and how many transactions become public](images/big-test.png)
 
-- **Who wants that?** Today a pool, or a P2Pool peer that watches closely, may know that an address mines. With our tickets everyone would, with proof and a rough amount. The wallet and the payouts stay hidden.
-- **If honest miners stay away, spies can take over the wheel.** It starts at 100 tickets a day, which takes only about 12 kH/s, one or two strong computers. We have not tested a network where mostly spies mine.
+- **Spies that only watch named the sender 3% of the time instead of 41%.** Every transaction arrived, typically after 68 s.
+- **When those spies also block, only 51% of transactions were public within 10 minutes.** Given at least 20 minutes it was 86%, partly because the node falls back to plain Dandelion++. We had aimed for 90%. Counting everything stuck behind a spy as named, no version is clearly better than Dandelion++.
+- **8 relays are not worth it:** no clear gain against watching spies, and far worse against blocking ones.
 
-**What we are considering:** pick relays by address only, so that nobody has to mine, and keep mining as an optional extra. That protects less: in a simple model, spies with 49% of the relays but no mining named 4.5% of senders instead of 0.1%. A miner could also mine for a relay on another server, so that only the server's address is public. That is not built.
+[Numbers](results/six-relays/1000-nodes/README.md), and [what we had set as a pass beforehand](results/six-relays/1000-nodes/pass-marks.md). It is one network, so differences of a few percent mean nothing. Spies that block Dandelion++ itself were not simulated.
+
+## The biggest open problem: new nodes under attack
+
+A new node does not know yet which relays pass packets on. With 49% blocking spies, 77% of nodes had not found a single trusted relay after 30 minutes. Senders who knew 20 or more got 31 of 38 transactions out within 10 minutes, and all 38 within 17. Senders who knew none got out 19 of 60, then 43 of 60. **Next, new nodes have to find working relays faster.**
 
 ## How it works
 
 ![A transaction's way through six relays](images/journey.gif)
+
+The picture shows the version with tickets. By default, all relays after the first are picked by address.
 
 ## TL;DR
 
@@ -45,19 +52,19 @@ Here your node wraps the transaction in six layers of encryption first. The firs
 | Traffic of a node that relays, with 97% of nodes unreachable | about 95 GB per month, each way |
 | Traffic of a node that does not | about 0.7 GB per month upload |
 
-The six-relay version has only run in small networks so far: typically 75 s until a transaction is public. [Results](docs/six-relays.md#results-so-far)
-
 ## Why six relays?
 
 ![More relays hide the sender better, short waits save time, but each relay is another place for a blocking spy](images/hops.png)
 
-We started with 3, went to 4, and then to 6 with shorter waits. Against spies who only watch, more is always better. Each extra relay also costs traffic, a puzzle, and one more place where a spy can block. Once a node knows which relays pass packets on, blocking matters much less. [Numbers](results/six-relays/hops.txt), [model](sims/six-relays/hops.py)
+We started with 3, went to 4, and then to 6 with shorter waits. Against spies who only watch, more is always better. Each extra relay also costs traffic, a puzzle, and one more place where a spy can block. Once a node knows which relays pass packets on, blocking matters much less. In the [1,000-node test](#results-49-spies-1000-nodes), 8 relays did far worse than 6 when spies blocked. [Numbers](results/six-relays/hops.txt), [model](sims/six-relays/hops.py)
 
-## P2Pool mining picks the hops
+## Optional: P2Pool mining picks some of the hops
+
+**Off by default, `--onion-tickets` turns it on.** For a ticket, a relay publishes its address together with proof of how much was mined for it. The wallet and the payouts stay hidden, but few miners want everyone to know that their address mines. If honest miners stay away, spies can take over the wheel with about 12 kH/s: in a small network where spies held 86% of the tickets, they sat in about 9 of 10 places picked that way and named 4 of 84 senders.
 
 ![Relays earn tickets by mining, and the tickets decide how often the wheel picks them](images/picks.gif)
 
-Anyone can start many fake relays, so half of the route goes by mining. A relay mines with its own P2Pool and earns tickets, and more tickets mean a bigger slice of the wheel. Two hops go by address instead, so mining alone is not enough either. Hop 1 is the peer your node always keeps. P2Pool itself is not changed. **This has a [big open problem](#the-biggest-open-problem-miners-would-have-to-show-themselves).**
+Anyone can start many fake relays, so with tickets half of the route goes by mining. A relay mines with its own P2Pool and earns tickets, and more tickets mean a bigger slice of the wheel. Two hops go by address instead, so mining alone is not enough either. Hop 1 is the peer your node always keeps. P2Pool itself is not changed.
 
 The proof format of our tickets is based on sech1's zero-fee transaction design. sech1 has not reviewed it.
 

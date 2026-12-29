@@ -178,4 +178,15 @@ def hops():
     t(.525, .444, "3  But a blocking spy needs only one place", **head); t(.525, .417, "Random routes without a spy, if the first relay is honest.")
     t(.024, .022, "So: 6 for now. 8 would hide more, but suffers more from blocking. A test of 6 against 8 is next.", size=10.6, color=INK); f.savefig("images/hops.png"); plt.close(f)
 
-if __name__ == "__main__": results(); attack(); waiting(); hashwx(); heartbeat(); journey(); picks(); hops()
+def big_test():
+    """1,000 nodes, the same 49% spies for every version, who watch or also block. Line = 95% range."""
+    R = {r["run"]: r for r in map(json.loads, open("results/six-relays/1000-nodes/scores.jsonl"))}
+    rows = [("Dandelion++ (Monero today)", "dpp", "#8c959f"), ("6 relays, spies watch", "watch-addr6", ORANGE), ("8 relays, spies watch", "watch-addr8", ORANGE), ("6 relays, spies block", "block-addr6", BLUE), ("6 relays + tickets, spies block", "block-tick6", BLUE), ("8 relays, spies block", "block-addr8", BLUE)]
+    f, ax = plt.subplots(1, 2, figsize=(10, 4.6), dpi=100, sharey=True); f.subplots_adjust(left=.265, right=.965, top=.72, bottom=.06, wspace=.12)
+    for a, key, title in ((ax[0], "at worst", "Sender named, or stuck behind a spy"), (ax[1], "public", "Public within 10 minutes")):
+        for i, (_, run, c) in enumerate(rows):
+            m, lo, hi = R[run][key]; a.barh(i, m, .6, color=c, zorder=2); a.plot([lo, hi], [i, i], color=INK, lw=1.4, zorder=3); a.text(max(m, hi) + 2.5, i, f"{m:.0f}%", va="center", weight="bold", size=12)
+        a.set_title(title, loc="left", size=12, weight="bold", color=INK); a.set_xlim(0, 118 if key == "public" else 75); a.set_xticks([]); a.set_yticks(range(6), [r[0] for r in rows]); a.set_ylim(5.6, -.6); a.tick_params(length=0, colors=INK); a.spines[["top", "right", "bottom"]].set_visible(False)
+    f.text(.024, .93, "Against 49% spies", size=17, weight="bold"); f.text(.024, .862, "1,000 real nodes, 98 transactions per version, the same network and spies for all. One network. Black line = 95% range.", size=10, color=MUTED); f.savefig("images/big-test.png"); plt.close(f)
+
+if __name__ == "__main__": big_test(); results(); attack(); waiting(); hashwx(); heartbeat(); journey(); picks(); hops()
