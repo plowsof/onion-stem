@@ -6,6 +6,17 @@
 >
 > **The prototype now has six relays, P2Pool tickets and HashWX puzzles: [docs/six-relays.md](docs/six-relays.md).** The 1,000-node results on this page and the [proposal](docs/proposal.md) are from the older version with four relays.
 
+## The biggest open problem: miners would have to show themselves
+
+The prototype picks three of the six relays by P2Pool mining. For that, a relay publishes its address together with proof of how much was mined for it.
+
+- **Who wants that?** Today a pool, or a P2Pool peer that watches closely, may know that an address mines. With our tickets everyone would, with proof and a rough amount. The wallet and the payouts stay hidden.
+- **If honest miners stay away, spies can take over the wheel.** It starts at 100 tickets a day, which takes only about 12 kH/s, one or two strong computers. We have not tested a network where mostly spies mine.
+
+**What we are considering:** pick relays by address only, so that nobody has to mine, and keep mining as an optional extra. That protects less: in a simple model, spies with 49% of the relays but no mining named 4.5% of senders instead of 0.1%. A miner could also mine for a relay on another server, so that only the server's address is public. That is not built.
+
+## How it works
+
 ![A transaction's way through six relays](images/journey.gif)
 
 ## TL;DR
@@ -40,7 +51,7 @@ The six-relay version has only run in small networks so far: typically 75 s unti
 
 ![Relays earn tickets by mining, and the tickets decide how often the wheel picks them](images/picks.gif)
 
-Anyone can start many fake relays, so half of the route goes by mining. A relay mines with its own P2Pool and earns tickets, and more tickets mean a bigger slice of the wheel. Two hops go by address instead, so mining alone is not enough either. Hop 1 is the peer your node always keeps. P2Pool itself is not changed.
+Anyone can start many fake relays, so half of the route goes by mining. A relay mines with its own P2Pool and earns tickets, and more tickets mean a bigger slice of the wheel. Two hops go by address instead, so mining alone is not enough either. Hop 1 is the peer your node always keeps. P2Pool itself is not changed. **This has a [big open problem](#the-biggest-open-problem-miners-would-have-to-show-themselves).**
 
 The proof format of our tickets is based on sech1's zero-fee transaction design. sech1 has not reviewed it.
 

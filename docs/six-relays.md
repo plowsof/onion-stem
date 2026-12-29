@@ -40,6 +40,7 @@ The last fix is meant to replace a first hop that drops packets. **It never did 
 
 ## What does not work yet
 
+- **Mining relays must show themselves.** Their address becomes public together with proof of mining. If honest miners do not want that, spies can take over the mining wheel with about 12 kH/s. [More](../README.md#the-biggest-open-problem-miners-would-have-to-show-themselves)
 - A spy as first hop still hurts most: under blocking, 11 of 33 transactions of senders that started with one became public.
 - Some senders changed their first hop during a run. It should stay the same, and we do not know the reason yet.
 - Relays with many tickets are public, so they are targets.
