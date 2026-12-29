@@ -1,6 +1,6 @@
 # Onion stem: hiding the sender from the first hop
 
-**Status:** draft, with a working prototype for simulations ([patch](../patches/onion-stem.patch)). Not in the prototype yet: HashWX and rate limits (4.8), daily keys and witnesses (4.2), saving over a restart (4.7). [simulations.md](simulations.md) lists every simulation and its result.
+**Status:** draft, with a working prototype for simulations ([patch](../patches/onion-stem.patch)). Not in the prototype yet: HashWX and the total limit (4.8), daily keys and witnesses (4.2), saving unsent transactions over a restart (4.7). [simulations.md](simulations.md) lists every simulation and its result.
 
 ## 1. Summary
 
@@ -16,7 +16,7 @@ This proposal puts a short onion route in front of Dandelion++. The sender wraps
 
 *Share of transactions where spies name the right sender. Real `monerod`, 1,000 nodes, 110 of them reachable, 28 December 2026 (section 6.12). These spies only watch and look at one transaction at a time.*
 
-**Spies that drop packets are the main open problem.** With 14% of relays dropping, one transaction in ten used up its four tries and went out by plain Dandelion++, and the slowest took over 20 minutes.
+**Spies that drop packets are the main open problem.** With 14% of relays dropping, one transaction in ten used up its four tries and went out by plain Dandelion++, and the slowest took over 20 minutes. With 35% spies that block on purpose, one in ten was still not public when the test ended, although spies named fewer senders than with Dandelion++ ([test 17](simulations.md#17-1000-nodes-spies-that-block-on-purpose)).
 
 - It needs no Tor and no hard fork. `monerod` already contains everything the encryption needs (X25519, ChaCha20, Blake2b). The spam puzzle, HashWX, would be new.
 - It works for nodes that cannot accept incoming connections. They are the worst protected today, and one public [observatory](https://observer.monerodevs.org/) estimates that they make up about 97% of the ordinary network.
@@ -540,10 +540,10 @@ The later relays can still only be upgraded nodes, so the onion hides less while
 
 ## 10. Next steps
 
-1. Rate limits, then HashWX, then a test that floods relays.
+1. Shorter waits under attack: a new try should not have to queue behind the sender's other transactions.
 2. Punish dropping relays, and test it with 14%, 35% and 49% droppers.
-3. Networks where 25%, 50% and 75% of honest nodes have upgraded.
-4. Keep the entry over a restart. Daily keys and witnesses.
+3. HashWX, then a test that floods relays from many addresses.
+4. Daily keys and witnesses. Unsent transactions saved over a restart.
 5. 12 KiB packets, once FCMP++ sizes are certain.
 
 ## References

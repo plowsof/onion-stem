@@ -1,0 +1,12 @@
+{"run": "dpp-seed1", "share": 0.14, "spies": 15, "sent_until": 2000, "txs": 220, "per_sender": 4.4, "stuck": 0, "named": 11.3, "named_worst": 11.3, "once": 24.4, "once_worst": 24.4}
+{"run": "dpp-seed1", "share": 0.14, "spies": 15, "sent_until": 2400, "txs": 300, "per_sender": 6.0, "stuck": 0, "named": 11.5, "named_worst": 11.5, "once": 34.2, "once_worst": 34.2}
+{"run": "dpp-seed1", "share": 0.14, "spies": 15, "sent_until": 2600, "txs": 340, "per_sender": 6.8, "stuck": 0, "named": 11.4, "named_worst": 11.4, "once": 35.3, "once_worst": 35.3}
+{"run": "dpp-seed1", "share": 0.14, "spies": 15, "sent_until": 3000, "txs": 420, "per_sender": 8.4, "stuck": 0, "named": 11.7, "named_worst": 11.7, "once": 43.9, "once_worst": 43.9}
+{"run": "dpp-seed1", "share": 0.14, "spies": 15, "sent_until": 3600, "txs": 540, "per_sender": 10.8, "stuck": 0, "named": 11.9, "named_worst": 11.9, "once": 51.9, "once_worst": 51.9}
+{"run": "dpp-seed1", "share": 0.14, "spies": 15, "sent_until": 4500, "txs": 696, "per_sender": 13.9, "stuck": 0, "named": 12.3, "named_worst": 12.3, "once": 60.5, "once_worst": 60.5}
+{"run": "dpp-seed1", "share": 0.35, "spies": 38, "sent_until": 2000, "txs": 220, "per_sender": 4.4, "stuck": 0, "named": 27.7, "named_worst": 27.7, "once": 53.0, "once_worst": 53.0}
+{"run": "dpp-seed1", "share": 0.35, "spies": 38, "sent_until": 2400, "txs": 300, "per_sender": 6.0, "stuck": 0, "named": 29.0, "named_worst": 29.0, "once": 68.3, "once_worst": 68.3}
+{"run": "dpp-seed1", "share": 0.35, "spies": 38, "sent_until": 2600, "txs": 340, "per_sender": 6.8, "stuck": 0, "named": 28.8, "named_worst": 28.8, "once": 70.3, "once_worst": 70.3}
+{"run": "dpp-seed1", "share": 0.35, "spies": 38, "sent_until": 3000, "txs": 420, "per_sender": 8.4, "stuck": 0, "named": 30.2, "named_worst": 30.2, "once": 79.3, "once_worst": 79.3}
+{"run": "dpp-seed1", "share": 0.35, "spies": 38, "sent_until": 3600, "txs": 540, "per_sender": 10.8, "stuck": 0, "named": 30.9, "named_worst": 30.9, "once": 85.8, "once_worst": 85.8}
+{"run": "dpp-seed1", "share": 0.35, "spies": 38, "sent_until": 4500, "txs": 696, "per_sender": 13.9, "stuck": 0, "named": 31.9, "named_worst": 31.9, "once": 92.3, "once_worst": 92.3}

@@ -33,7 +33,7 @@ class Run:
         s.W, s.X, s.fixed = relay_wait, exit_wait, False
         hosts = re.findall(r"^  (\S+):\n((?:    .*\n|\n)+)", (run / "shadow_agents.yaml").read_text(), re.M)
         ip = {m[1]: h for h, b in hosts if (m := re.search(r"ip_addr: *[\"']?([\d.]+)", b))}
-        s.drop = {h for h, b in hosts if "SIM_ONION_DROP" in b}
+        s.drop = {h for h, b in hosts if "SIM_ONION_DROP" in b or "SIM_ONION_ATTACK" in b}
         with ProcessPoolExecutor(2) as ex: res = list(ex.map(one, sorted(run.glob("daemon_logs/*/bitmonero.log"))))
         s.open = {n for n, ev, _ in res if any(e[4] == "INC" for e in ev)}
         s.recv, s.up, s.exits, s.tx_of, inn, first = {}, {}, {}, {}, defaultdict(list), {"stem": defaultdict(dict), "ann": defaultdict(dict)}

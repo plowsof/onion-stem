@@ -1,6 +1,6 @@
 # The simulations
 
-In the order we ran them, from 26 to 28 December 2026. "Named" is the share of transactions where spies name the right sender. Lower is better. *p* is the share of spies.
+In the order we ran them, from 26 to 29 December 2026. "Named" is the share of transactions where spies name the right sender. Lower is better. *p* is the share of spies.
 
 Three kinds of test, from rough to realistic:
 
@@ -28,6 +28,9 @@ Three kinds of test, from rough to realistic:
 | 14 | **Real, 1,000 nodes** | **What if 14% of relays drop packets?** | **Nothing is lost, but the waits are too long** |
 | 15 | Model | What if only some nodes have upgraded? | **The first relay was a spy far too often. Rule changed** |
 | 16 | Model | Can spies push you off an honest first relay? | **Yes, easily. Rule changed** |
+| 17 | **Real, 1,000 nodes** | **What if spies block on purpose, and you send often?** | **Still named less than with Dandelion++, but far too slow** |
+| 18 | Model | Should the fallback use another peer? | Better at 14% spies, worse for frequent senders above. Not changed |
+| 19 | Unit tests, 10 nodes | Do the replay, flood and restart defences work? | Yes, and the attacks work without them |
 
 Tests 1 to 9 used the first version, with 3 relays. Tests 7 to 10 led to the current one, with 4 relays, random waits and one packet per 2-minute window. [Proposal, section 6](proposal.md#6-analysis) has the full tables for 1 to 6.
 
@@ -183,11 +186,66 @@ So the old rule could have made early users **easier** to find than plain Dandel
 - **Over ten transactions it stays clearly better than Dandelion++ today,** because the first relay is kept.
 - **Dandelion++ that simply keeps its first peer is as good or better over ten transactions** at 35% (35%) and 49% (49%). So that small change is worth having on its own ([patch](../patches/fixed-first-peer.patch)).
 
-This is a model. It uses one transaction per week, and takes some rates from test 13. Smart droppers have not run against real nodes yet. Tests 13 and 14 used the old rule, but they were too short for any replacement.
+This is a model. It uses one transaction per week, and takes some rates from test 13. Test 17 runs smart droppers against real nodes. Tests 13 and 14 used the old rule, but they were too short for any replacement.
+
+## 17. 1,000 nodes, spies that block on purpose
+
+The spies work together. As first relay they drop your packets unless the next relay is a spy too, and later in the route they drop packets that do not come from a spy. Each of the 50 wallets sends every 4 minutes, so this also shows what many transactions give away. Two networks for every version, 75 simulated minutes. We wrote down [what counts as a pass](../results/attack/pass-marks.md) before reading any result.
+
+![How often spies that block name the sender](../images/attack.png)
+
+[`window-score.py`](../sims/window-score.py), [results](../results/attack). 340 transactions per run, sent between minute 12 and 43. A transaction still stuck behind a spy counts as named, or the worst cases would be hidden. Averages of the two networks:
+
+| | One transaction | At least once in about 7 | Typical wait | 5% waited longer than | Not public at the end |
+|---|---:|---:|---:|---:|---:|
+| Dandelion++, 14% spies | 12.1% | 38% | 1 s | 3 s | 0 |
+| Dandelion++ that keeps its first peer, 14% | 12.8% | 25% | 1 s | 3 s | 0 |
+| **Onion, 14% spies** | **2.1%** | **6%** | 3 min | 17 min | 5 of 680 |
+| Onion, 14% spies, 25% of honest nodes upgraded | 7.5% | 17% | 1 s | 7 min | 1 of 680 |
+| Dandelion++, 35% spies | 29.7% | 72% | 1 s | 3 s | 0 |
+| Dandelion++ that keeps its first peer, 35% | 31.6% | 53% | 1 s | 3 s | 0 |
+| **Onion, 35% spies** | **19.9%** | **38%** | 10 min | 34 min | 66 of 680 |
+
+| Pass mark | |
+|---|---|
+| Named less often per transaction than with Dandelion++, at 14% and 35% | Pass |
+| Fewer senders named at least once | Pass |
+| No worse than Dandelion++ when 25% of honest nodes have upgraded | Pass |
+| Every transaction public within 1,400 s | **Fail** |
+| Keeping the first peer in plain Dandelion++ names fewer senders at least once | Pass |
+
+- **Nearly all named senders had a spy as first relay:** 113 of the 135 named or stuck at 35% spies.
+- **The waits are the big problem.** Every new try takes one of the 2-minute windows, so a node that sends often builds up a queue. The longest wait was 43 minutes.
+- **Keeping the first peer is a small change to Dandelion++ that helps without any onion** ([patch](../patches/fixed-first-peer.patch)). It does nothing for a single transaction.
+
+What this does not show: two networks are few. The onion runs had 19 and 13 spies among 110 nodes at "14%", and 37 at "35%", while the other two versions were scored with 15 and 38, placed at random 25 times. The runs with 25% upgraded include nodes that keep their first peer, which explains part of the gain. 49% spies were not run. The runs used the prototype before the changes of test 19.
+
+## 18. Which peer gets the plain transaction?
+
+[`fallback.py`](../sims/fallback.py), [results](../results/fallback.txt). Most damage in test 17 comes from a spy first relay that blocks every try and is then handed the plain transaction. What if that goes to a second peer, which is also kept?
+
+| Spies | Fallback | Named, one transaction | At least once in ten |
+|---:|---|---:|---:|
+| 14% | First relay (now) | 2.5% | 11% |
+| 14% | Second kept peer | **0.9%** | **7%** |
+| 35% | First relay (now) | 35.2% | **39%** |
+| 35% | Second kept peer | **23.0%** | 56% |
+| 49% | First relay (now) | 50.3% | **63%** |
+| 49% | Second kept peer | 49.1% | 79% |
+
+Every extra peer you rely on is another chance to meet a spy. So the rule stays as it is for now. A random peer each time was the worst over ten transactions at 35% and 49%.
+
+## 19. Replays, floods and restarts
+
+- **Replay.** A relay used to remember a packet before checking that it is real. Cheap junk could push real packets out of its memory, and then an old one could be sent again. Now it only remembers packets that it could open, as [Katzenpost](https://katzenpost.network/docs/specs/packetreplay/) does.
+- **Flood.** Each address may send 20 packets at once, and then one per 5 seconds. Many addresses can still flood a relay. That is what HashWX is for.
+- **Restart.** The first relay is now saved to disk, as Tor does with its [entry guards](https://spec.torproject.org/guard-spec/). [`restart-net.sh`](../sims/restart-net.sh): a real node went back to it after 5 of 5 restarts.
+
+All 12 unit tests pass. With the first two defences switched off, exactly their two tests fail.
 
 ## Limits of all of them
 
-- One transaction at a time. Nothing here follows a sender over weeks.
+- Only test 17 follows a sender over several transactions, for half an hour. Nothing here follows one over weeks.
 - 110 reachable nodes, where the real network has thousands. 89% of nodes are unreachable in tests 13 and 14, against about 97% in reality.
 - The spies are ours. Better ones may exist.
-- No spam, no fake keys, no network where only some nodes have upgraded.
+- No spam from many addresses, and no fake keys.

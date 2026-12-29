@@ -16,6 +16,14 @@ Here your node wraps the transaction in four layers of encryption first. The fir
 
 **With 49% spies, they named the sender 9.6% of the time instead of 44.1%.** That is real `monerod` code with 1,000 nodes, against spies that only watch.
 
+**Spies that also block transactions do better,** but still name fewer senders than they do today:
+
+![How often spies that block name the sender](images/attack.png)
+
+**The price is waiting, and under attack it is far too long:**
+
+![How long until a transaction is public](images/waiting.png)
+
 | What it costs | |
 |---|---|
 | Wait until a transaction is public | typically 1 min 47 s, against about 1 s |
@@ -32,26 +40,26 @@ Here your node wraps the transaction in four layers of encryption first. The fir
 
 A relay cannot check a transaction that it cannot read, so spam must cost something. We use tevador's [HashWX](https://github.com/tevador/hashwx), the successor to Equi-X, which protects Tor's onion services. It is fast to check, and graphics cards gain little from it. A strong computer could still flood a single relay, so relays need limits per connection too. [Details](docs/proposal.md#48-limiting-abuse)
 
-**HashWX and the limits are designed but not built yet.**
+**HashWX is designed but not built yet.** A limit per address is in the prototype.
 
 ## What does not work yet
 
-**The rule we want to meet: spies must never name you more often than with plain Dandelion++, whatever they do.** We have not shown that yet.
+**The rule we want to meet: spies must never name you more often than with plain Dandelion++, whatever they do.** We have not shown that for every attack yet.
 
 Known problems:
 
-- **Relays that drop packets.** With 14% of relays dropping, every transaction still went out, but a typical one took 3 to 4 minutes, 1 in 10 fell back to plain Dandelion++, and the slowest took 23 minutes. Smart droppers have only been tried in a model. There, from 35% spies up, a single transaction was no safer than with Dandelion++. [Test 16](docs/simulations.md#16-when-to-replace-the-first-relay)
-- **Many transactions from one sender.** Every result here looks at one transaction at a time. Spies that follow you for weeks will do better.
+- **Relays that drop packets.** With 35% spies blocking, a typical transaction took 10 minutes and 1 in 10 was not public when the test ended. In a model with even harsher droppers, a single transaction was no safer than with Dandelion++ from 35% spies up. [Test 17](docs/simulations.md#17-1000-nodes-spies-that-block-on-purpose), [test 16](docs/simulations.md#16-when-to-replace-the-first-relay)
+- **Many transactions from one sender.** With 35% spies blocking, 38% of senders were named at least once in about 7 transactions, against 72% with Dandelion++. Spies that follow you for weeks will do better.
 - **Being online.** If a transaction only ever appears while your node is on, that alone points at you over time. Decoys do not hide it.
-- **Spam** has not been tested at all.
+- **Spam** from many addresses has not been tested.
 - **A few early users.** It only protects when most honest nodes relay. [Why](docs/proposal.md#7-deployment)
 - **Fake relay keys.** The defence is designed but not built.
 
 Not tested yet:
 
 - **Delays.** Spies could hold packets back, or surround a relay with their own, to make one packet stand out.
-- **Replayed and marked packets.** Relays reject both, but no attack has been simulated. A relay forgets what it has seen when it restarts.
-- **Framing.** Spies could drop packets so that your node leaves an honest first relay for another one. The rule against it has only been tried in a model.
+- **Replayed and marked packets.** Relays reject both, and [unit tests](docs/simulations.md#19-replays-floods-and-restarts) check it, but no attack on a whole network has been simulated.
+- **Framing.** Spies could drop packets so that your node leaves an honest first relay for another one. The rule against it has only been tried in a model, because our runs are too short for a replacement.
 - **Several transactions at once.** They wait in line, one per 2 minutes, and we have not studied what the exits learn.
 - **Going offline.** If your node stops before a transaction is public, nobody else can resend it. Saving it over a restart is not built.
 - **An observer of the internet itself,** such as a large provider, is outside the goals.

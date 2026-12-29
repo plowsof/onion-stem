@@ -76,4 +76,30 @@ def results():
     f.text(.024, .935, "How often spies name the right sender", size=17, weight="bold"); f.text(.024, .88, "Lower is better. Real monerod, 1,000 nodes, 226 transactions per run. Spies only watch. Dot = one simulated network.", size=10.5, color=MUTED)
     f.legend(loc="upper left", bbox_to_anchor=(.015, .865), ncol=2, frameon=False); f.savefig("images/results.png"); plt.close(f)
 
-if __name__ == "__main__": results(); hashwx(); heartbeat(); journey()
+def attack():
+    """Spies that drop packets on purpose. Txs sent 12 to 43 min into the run, and one still stuck behind a spy counts as named."""
+    R = [json.loads(l) for p in glob.glob("results/attack/*.jsonl") for l in open(p)]; END = 2600
+    def v(run, share, key): return [r[key] for r in R if r["run"].rsplit("-", 1)[0] == run and r["share"] in (share, "own") and r["sent_until"] == END]
+    f, ax = plt.subplots(1, 2, figsize=(10, 5), dpi=100, sharey=True); f.subplots_adjust(left=.07, right=.98, top=.70, bottom=.12, wspace=.06)
+    for a, key, title in ((ax[0], "named_worst", "One transaction"), (ax[1], "once_worst", "At least once in about 7 transactions")):
+        for i, (share, on) in enumerate(((.14, "spies14"), (.35, "spies35"))):
+            for j, (run, c, lab) in enumerate((("dpp", "#8c959f", "Dandelion++ (Monero today)"), ("fixed", BLUE, "Dandelion++ that keeps its first peer"), (on, ORANGE, "Onion route, under attack"))):
+                q = v(run, share, key); assert len(q) == 2; m = st.mean(q); x = i + (j - 1) * .29
+                a.bar(x, m, .26, color=c, zorder=2, label=lab if i == 0 and key == "named_worst" else None); a.scatter([x - .03, x + .03], q, s=16, color=INK, zorder=3); a.text(x, max(q) + 1.8, f"{m:.0f}%", ha="center", weight="bold", size=12)
+        a.set_title(title, loc="left", size=12, weight="bold", color=INK); a.set_xticks(range(2), ["about 14% spies", "about 35% spies"]); a.set_ylim(0, 84); a.set_yticks(range(0, 81, 20), [f"{y}%" for y in range(0, 81, 20)]); a.grid(axis="y", color=GRID, zorder=0); a.tick_params(length=0, colors=MUTED); a.spines[["top", "right", "left"]].set_visible(False)
+    f.text(.024, .94, "When spies also block transactions: how often they name the sender", size=16, weight="bold"); f.text(.024, .888, "Lower is better. Real monerod, 1,000 nodes, 340 transactions per run. Dot = one simulated network. Stuck behind a spy counts as named.", size=9.8, color=MUTED)
+    f.legend(loc="upper left", bbox_to_anchor=(.015, .87), ncol=3, frameon=False); f.savefig("images/attack.png"); plt.close(f)
+
+def waiting():
+    """The price of the attack: how long txs take, and how many never got out."""
+    R = [json.loads(l) for p in glob.glob("results/attack/spies*.jsonl") for l in open(p)]; rows = [("Dandelion++ today", 1, 3, 0), ("Onion, spies only watch", 107, 203, 0)]
+    for k, lab in (("spies14", "Onion, about 14% spies block"), ("spies35", "Onion, about 35% spies block")):
+        q = [r for r in R if r["run"].startswith(k) and r["sent_until"] == 2600]; rows.append((lab, st.mean(r["wait_s"]["median"] for r in q), st.mean(r["wait_s"]["p95"] for r in q), 100 * sum(r["stuck"] for r in q) / sum(r["txs"] for r in q)))
+    f, a = plt.subplots(figsize=(10, 3.6), dpi=100); f.subplots_adjust(left=.27, right=.97, top=.74, bottom=.13); d = lambda s: f"{s:.0f} s" if s < 90 else f"{s / 60:.0f} min"
+    for i, (lab, m, p, stuck) in enumerate(rows):
+        c = "#8c959f" if i == 0 else ORANGE; a.plot([m / 60, p / 60], [i, i], color=c, lw=3, zorder=2, solid_capstyle="round"); a.scatter([m / 60], [i], s=90, color=c, zorder=3); a.scatter([p / 60], [i], s=70, facecolor="white", edgecolor=c, lw=2, zorder=3)
+        a.text(p / 60 + .7, i, f"{d(m)} typical, slowest 5% over {d(p)}" + (f"\n{stuck:.0f}% still not public at the end" if stuck >= .5 else ""), va="center", size=10)
+    a.set_yticks(range(4), [r[0] for r in rows]); a.set_ylim(3.6, -.6); a.set_xlim(-.6, 60); a.set_xticks(range(0, 41, 10), [f"{x} min" for x in range(0, 41, 10)]); a.grid(axis="x", color=GRID, zorder=0); a.tick_params(length=0, colors=MUTED); a.tick_params(axis="y", colors=INK); a.spines[["top", "right", "left"]].set_visible(False)
+    f.text(.024, .92, "The price: how long until a transaction is public", size=16, weight="bold"); f.text(.024, .835, "Filled dot = typical, open dot = 95% are faster. In the attack runs each sender sends every 4 minutes, which makes the queue longer.", size=10, color=MUTED); f.savefig("images/waiting.png"); plt.close(f)
+
+if __name__ == "__main__": results(); attack(); waiting(); hashwx(); heartbeat(); journey()

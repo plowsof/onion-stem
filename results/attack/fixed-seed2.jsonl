@@ -1,0 +1,12 @@
+{"run": "fixed-seed2", "share": 0.14, "spies": 15, "sent_until": 2000, "txs": 220, "per_sender": 4.4, "stuck": 0, "named": 12.4, "named_worst": 12.4, "once": 19.8, "once_worst": 19.8}
+{"run": "fixed-seed2", "share": 0.14, "spies": 15, "sent_until": 2400, "txs": 300, "per_sender": 6.0, "stuck": 0, "named": 13.5, "named_worst": 13.5, "once": 24.4, "once_worst": 24.4}
+{"run": "fixed-seed2", "share": 0.14, "spies": 15, "sent_until": 2600, "txs": 340, "per_sender": 6.8, "stuck": 0, "named": 13.7, "named_worst": 13.7, "once": 26.6, "once_worst": 26.6}
+{"run": "fixed-seed2", "share": 0.14, "spies": 15, "sent_until": 3000, "txs": 420, "per_sender": 8.4, "stuck": 0, "named": 14.0, "named_worst": 14.0, "once": 29.8, "once_worst": 29.8}
+{"run": "fixed-seed2", "share": 0.14, "spies": 15, "sent_until": 3600, "txs": 540, "per_sender": 10.8, "stuck": 0, "named": 14.1, "named_worst": 14.1, "once": 35.6, "once_worst": 35.6}
+{"run": "fixed-seed2", "share": 0.14, "spies": 15, "sent_until": 4500, "txs": 696, "per_sender": 13.9, "stuck": 0, "named": 14.0, "named_worst": 14.0, "once": 39.3, "once_worst": 39.3}
+{"run": "fixed-seed2", "share": 0.35, "spies": 38, "sent_until": 2000, "txs": 220, "per_sender": 4.4, "stuck": 0, "named": 34.3, "named_worst": 34.3, "once": 49.6, "once_worst": 49.6}
+{"run": "fixed-seed2", "share": 0.35, "spies": 38, "sent_until": 2400, "txs": 300, "per_sender": 6.0, "stuck": 0, "named": 35.6, "named_worst": 35.6, "once": 54.8, "once_worst": 54.8}
+{"run": "fixed-seed2", "share": 0.35, "spies": 38, "sent_until": 2600, "txs": 340, "per_sender": 6.8, "stuck": 0, "named": 35.7, "named_worst": 35.7, "once": 57.8, "once_worst": 57.8}
+{"run": "fixed-seed2", "share": 0.35, "spies": 38, "sent_until": 3000, "txs": 420, "per_sender": 8.4, "stuck": 0, "named": 36.1, "named_worst": 36.1, "once": 62.6, "once_worst": 62.6}
+{"run": "fixed-seed2", "share": 0.35, "spies": 38, "sent_until": 3600, "txs": 540, "per_sender": 10.8, "stuck": 0, "named": 36.5, "named_worst": 36.5, "once": 71.4, "once_worst": 71.4}
+{"run": "fixed-seed2", "share": 0.35, "spies": 38, "sent_until": 4500, "txs": 696, "per_sender": 13.9, "stuck": 0, "named": 36.9, "named_worst": 36.9, "once": 76.9, "once_worst": 76.9}
