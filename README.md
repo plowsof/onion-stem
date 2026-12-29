@@ -49,7 +49,7 @@ A relay cannot check a transaction that it cannot read, so spam must cost someth
 Known problems:
 
 - **Relays that drop packets.** With 35% spies blocking, a typical transaction took 10 minutes and 1 in 10 was not public when the test ended. In a model with even harsher droppers, a single transaction was no safer than with Dandelion++ from 35% spies up. [Test 17](docs/simulations.md#17-1000-nodes-spies-that-block-on-purpose), [test 16](docs/simulations.md#16-when-to-replace-the-first-relay)
-- **Many transactions from one sender.** With 35% spies blocking, 38% of senders were named at least once in about 7 transactions, against 72% with Dandelion++. Spies that follow you for weeks will do better.
+- **Many transactions from one sender.** With 35% spies blocking, 38% of senders were named at least once in about 7 transactions, against 59% with Dandelion++. Spies that follow you for weeks will do better.
 - **Being online.** If a transaction only ever appears while your node is on, that alone points at you over time. Decoys do not hide it.
 - **Spam** from many addresses has not been tested.
 - **A few early users.** It only protects when most honest nodes relay. [Why](docs/proposal.md#7-deployment)

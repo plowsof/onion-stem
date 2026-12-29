@@ -194,23 +194,23 @@ The spies work together. As first relay they drop your packets unless the next r
 
 ![How often spies that block name the sender](../images/attack.png)
 
-[`window-score.py`](../sims/window-score.py), [results](../results/attack). 340 transactions per run, sent between minute 12 and 43. A transaction still stuck behind a spy counts as named, or the worst cases would be hidden. Averages of the two networks:
+Dandelion++ is scored with exactly the same spies on the same networks, but there they only watch. [`window-score.py`](../sims/window-score.py), [`same-spies.py`](../sims/same-spies.py), [results](../results/attack). 340 transactions per run, sent between minute 12 and 43. A transaction still stuck behind a spy counts as named, or the worst cases would be hidden. Averages of the two networks:
 
 | | One transaction | At least once in about 7 | Typical wait | 5% waited longer than | Not public at the end |
 |---|---:|---:|---:|---:|---:|
-| Dandelion++, 14% spies | 12.1% | 38% | 1 s | 3 s | 0 |
-| Dandelion++ that keeps its first peer, 14% | 12.8% | 25% | 1 s | 3 s | 0 |
+| Dandelion++, 14% spies | 8.6% | 31% | 1 s | 3 s | 0 |
+| Dandelion++ that keeps its first peer, 14% | 9.9% | 18% | 1 s | 3 s | 0 |
 | **Onion, 14% spies** | **2.1%** | **6%** | 3 min | 17 min | 5 of 680 |
 | Onion, 14% spies, 25% of honest nodes upgraded | 7.5% | 17% | 1 s | 7 min | 1 of 680 |
-| Dandelion++, 35% spies | 29.7% | 72% | 1 s | 3 s | 0 |
-| Dandelion++ that keeps its first peer, 35% | 31.6% | 53% | 1 s | 3 s | 0 |
+| Dandelion++, 35% spies | 25.2% | 59% | 1 s | 3 s | 0 |
+| Dandelion++ that keeps its first peer, 35% | 28.6% | 51% | 1 s | 3 s | 0 |
 | **Onion, 35% spies** | **19.9%** | **38%** | 10 min | 34 min | 66 of 680 |
 
 | Pass mark | |
 |---|---|
 | Named less often per transaction than with Dandelion++, at 14% and 35% | Pass |
 | Fewer senders named at least once | Pass |
-| No worse than Dandelion++ when 25% of honest nodes have upgraded | Pass |
+| No worse than Dandelion++ when 25% of honest nodes have upgraded | Pass, within the noise: 11.2% against 10.6%, and 3.8% against 6.5% |
 | Every transaction public within 1,400 s | **Fail** |
 | Keeping the first peer in plain Dandelion++ names fewer senders at least once | Pass |
 
@@ -218,7 +218,7 @@ The spies work together. As first relay they drop your packets unless the next r
 - **The waits are the big problem.** Every new try takes one of the 2-minute windows, so a node that sends often builds up a queue. The longest wait was 43 minutes.
 - **Keeping the first peer is a small change to Dandelion++ that helps without any onion** ([patch](../patches/fixed-first-peer.patch)). It does nothing for a single transaction.
 
-What this does not show: two networks are few. The onion runs had 19 and 13 spies among 110 nodes at "14%", and 37 at "35%", while the other two versions were scored with 15 and 38, placed at random 25 times. The runs with 25% upgraded include nodes that keep their first peer, which explains part of the gain. 49% spies were not run. The runs used the prototype before the changes of test 19.
+What this does not show: two networks are few. "14%" was 19 and 13 spies among 110 nodes, and "35%" was 37. With 25 random groups of 15 and 38 spies instead, Dandelion++ does worse: 12.1% and 29.7% for one transaction, so our spies had somewhat bad luck there. The runs with 25% upgraded include nodes that keep their first peer, which explains part of the gain. 49% spies were not run. The runs used the prototype before the changes of test 19.
 
 ## 18. Which peer gets the plain transaction?
 

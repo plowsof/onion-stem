@@ -1,0 +1,12 @@
+dpp-seed1 with the 19 spies of spies14: txs 340 named 10.6% | sender at least once 36.0%
+dpp-seed1 with the 37 spies of spies35: txs 340 named 25.0% | sender at least once 58.0%
+dpp-seed1 with the 19 spies of early: txs 340 named 10.6% | sender at least once 36.0%
+fixed-seed1 with the 19 spies of spies14: txs 340 named 12.1% | sender at least once 24.0%
+fixed-seed1 with the 37 spies of spies35: txs 340 named 26.5% | sender at least once 48.0%
+fixed-seed1 with the 19 spies of early: txs 340 named 12.1% | sender at least once 24.0%
+dpp-seed2 with the 13 spies of spies14: txs 340 named 6.5% | sender at least once 26.0%
+dpp-seed2 with the 37 spies of spies35: txs 340 named 25.3% | sender at least once 60.0%
+dpp-seed2 with the 13 spies of early: txs 340 named 6.5% | sender at least once 26.0%
+fixed-seed2 with the 13 spies of spies14: txs 340 named 7.6% | sender at least once 12.0%
+fixed-seed2 with the 37 spies of spies35: txs 340 named 30.6% | sender at least once 54.0%
+fixed-seed2 with the 13 spies of early: txs 340 named 7.6% | sender at least once 12.0%

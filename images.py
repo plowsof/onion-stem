@@ -1,5 +1,5 @@
 """usage: images.py   Draws images/ for the README from results/. Needs matplotlib."""
-import glob, json, statistics as st
+import glob, json, re, statistics as st
 import matplotlib; matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation, PillowWriter
@@ -78,16 +78,16 @@ def results():
 
 def attack():
     """Spies that drop packets on purpose. Txs sent 12 to 43 min into the run, and one still stuck behind a spy counts as named."""
-    R = [json.loads(l) for p in glob.glob("results/attack/*.jsonl") for l in open(p)]; END = 2600
-    def v(run, share, key): return [r[key] for r in R if r["run"].rsplit("-", 1)[0] == run and r["share"] in (share, "own") and r["sent_until"] == END]
+    R = [json.loads(l) for p in glob.glob("results/attack/*.jsonl") for l in open(p)]; same = re.findall(r"(\w+)-seed\d with the \d+ spies of (\w+): .* named ([\d.]+)% \| sender at least once ([\d.]+)%", open("results/attack/same-spies.txt").read())
+    def v(run, spies, key): return [r[key] for r in R if r["run"].startswith(run) and r["sent_until"] == 2600] if run == spies else [float(q[2 + (key == "once_worst")]) for q in same if q[:2] == (run, spies)]
     f, ax = plt.subplots(1, 2, figsize=(10, 5), dpi=100, sharey=True); f.subplots_adjust(left=.07, right=.98, top=.70, bottom=.12, wspace=.06)
     for a, key, title in ((ax[0], "named_worst", "One transaction"), (ax[1], "once_worst", "At least once in about 7 transactions")):
-        for i, (share, on) in enumerate(((.14, "spies14"), (.35, "spies35"))):
+        for i, on in enumerate(("spies14", "spies35")):
             for j, (run, c, lab) in enumerate((("dpp", "#8c959f", "Dandelion++ (Monero today)"), ("fixed", BLUE, "Dandelion++ that keeps its first peer"), (on, ORANGE, "Onion route, under attack"))):
-                q = v(run, share, key); assert len(q) == 2; m = st.mean(q); x = i + (j - 1) * .29
+                q = v(run, on, key); assert len(q) == 2; m = st.mean(q); x = i + (j - 1) * .29
                 a.bar(x, m, .26, color=c, zorder=2, label=lab if i == 0 and key == "named_worst" else None); a.scatter([x - .03, x + .03], q, s=16, color=INK, zorder=3); a.text(x, max(q) + 1.8, f"{m:.0f}%", ha="center", weight="bold", size=12)
         a.set_title(title, loc="left", size=12, weight="bold", color=INK); a.set_xticks(range(2), ["about 14% spies", "about 35% spies"]); a.set_ylim(0, 84); a.set_yticks(range(0, 81, 20), [f"{y}%" for y in range(0, 81, 20)]); a.grid(axis="y", color=GRID, zorder=0); a.tick_params(length=0, colors=MUTED); a.spines[["top", "right", "left"]].set_visible(False)
-    f.text(.024, .94, "When spies also block transactions: how often they name the sender", size=16, weight="bold"); f.text(.024, .888, "Lower is better. Real monerod, 1,000 nodes, 340 transactions per run. Dot = one simulated network. Stuck behind a spy counts as named.", size=9.8, color=MUTED)
+    f.text(.024, .94, "When spies also block transactions: how often they name the sender", size=16, weight="bold"); f.text(.024, .888, "Lower is better. 1,000 real nodes, 340 transactions per run. Same spies for all three. Dot = one network. Stuck behind a spy = named.", size=9.8, color=MUTED)
     f.legend(loc="upper left", bbox_to_anchor=(.015, .87), ncol=3, frameon=False); f.savefig("images/attack.png"); plt.close(f)
 
 def waiting():
