@@ -108,7 +108,7 @@ index 59f27e8..5d1d2de 100644
              {
                /* Source is intentionally omitted in debug log for privacy - a
 diff --git a/src/net/onion_stem.h b/src/net/onion_stem.h
-index 164ed4b..9fcb57a 100644
+index a58f065..9472513 100644
 --- a/src/net/onion_stem.h
 +++ b/src/net/onion_stem.h
 @@ -13,7 +13,10 @@ namespace net
@@ -124,39 +124,10 @@ index 164ed4b..9fcb57a 100644
      constexpr const std::size_t packet_size = 16384;
      constexpr const std::size_t id_size = 48;       //!< one-time key and tag. The puzzle answer is not part of the ID,
 diff --git a/src/p2p/net_node.inl b/src/p2p/net_node.inl
-index b68449b..e02fa7f 100644
+index 48bc51b..b3bf541 100644
 --- a/src/p2p/net_node.inl
 +++ b/src/p2p/net_node.inl
-@@ -284,7 +284,6 @@ namespace nodetool
-     command_line::add_arg(desc, arg_p2p_hide_my_port);
-     command_line::add_arg(desc, arg_onion_stem);
-     command_line::add_arg(desc, arg_onion_p2pool_api);
--    command_line::add_arg(desc, arg_onion_tickets);
-     command_line::add_arg(desc, arg_no_sync);
-     command_line::add_arg(desc, arg_enable_dns_blocklist);
-     command_line::add_arg(desc, arg_no_igd);
-@@ -1273,8 +1272,7 @@ namespace nodetool
-     if(m_external_port)
-       MDEBUG("External port defined as " << m_external_port);
- 
--    m_onion_tickets = command_line::get_arg(vm, arg_onion_tickets);
--    m_onion_p2pool_api = m_onion_tickets ? command_line::get_arg(vm, arg_onion_p2pool_api) : std::string{};
-+    m_onion_p2pool_api = command_line::get_arg(vm, arg_onion_p2pool_api);
-     if (command_line::get_arg(vm, arg_onion_stem) && !m_offline && public_zone.m_connect == &public_connect)
-       init_onion_relay();
- 
-@@ -3512,10 +3510,6 @@ namespace nodetool
-       config.ticket_interval = std::chrono::seconds{20};
-       config.ticket_difficulty = call.tickets.min_difficulty = 5000;
-     }
--    if (m_onion_tickets)
--      config.min_total_work = 100 * config.ticket_difficulty;
--    else
--      config.ticket_interval = std::chrono::milliseconds{0}; // no wheel by work, so no tickets either
-     m_onion.reset(new onion_relay{std::move(call), config});
-     load_onion_entry();
-   }
-@@ -3616,7 +3610,10 @@ namespace nodetool
+@@ -3630,7 +3630,10 @@ namespace nodetool
    int node_server<t_payload_net_handler>::handle_onion_packet(int command, COMMAND_ONION_PACKET::request& arg, COMMAND_ONION_PACKET::response& rsp, p2p_connection_context& context)
    {
      if (m_onion && context.m_remote_address.get_zone() == epee::net_utils::zone::public_)
@@ -168,19 +139,19 @@ index b68449b..e02fa7f 100644
    }
    //-----------------------------------------------------------------------------------
 diff --git a/src/p2p/onion_relay.cpp b/src/p2p/onion_relay.cpp
-index 97f8d9d..c84e613 100644
+index d6b14f0..3c0d373 100644
 --- a/src/p2p/onion_relay.cpp
 +++ b/src/p2p/onion_relay.cpp
-@@ -5,6 +5,8 @@
- #include <boost/asio/steady_timer.hpp>
+@@ -6,6 +6,8 @@
  #include <algorithm>
+ #include <cmath>
  #include <cstring>
 +#include <cstdio>
 +#include <cstdlib>
+ #include <limits>
  #include <random>
- 
- #include "crypto/crypto.h"
-@@ -36,6 +38,60 @@ namespace nodetool
+ #include <tuple>
+@@ -39,6 +41,60 @@ namespace nodetool
        return std::chrono::milliseconds{std::int64_t(std::exponential_distribution<double>{1.0 / average.count()}(random))};
      }
  
@@ -238,10 +209,10 @@ index 97f8d9d..c84e613 100644
 +      return config;
 +    }
 +
-     std::string prefix(const stem::address& where, const std::size_t ipv4, const std::size_t ipv6)
+     std::int64_t unix_time()
      {
-       static constexpr const std::uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
-@@ -45,7 +101,7 @@ namespace nodetool
+       return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+@@ -56,7 +112,7 @@ namespace nodetool
    }
  
    onion_relay::onion_relay(callbacks call, settings config)
@@ -250,7 +221,7 @@ index 97f8d9d..c84e613 100644
        m_lock(), m_keys(), m_pending(), m_queue(), m_seen(), m_seen_order(),
        m_receipts(), m_receipts_order(), m_lost(), m_next_replace()
    {
-@@ -84,19 +140,19 @@ namespace nodetool
+@@ -95,19 +151,19 @@ namespace nodetool
      if (m_own.empty() || now + life < m_own.back().start)
      {
        m_own.clear();
@@ -273,7 +244,7 @@ index 97f8d9d..c84e613 100644
        changed = true;
      }
      // a key stays until `life` after the next one took over
-@@ -366,6 +422,8 @@ namespace nodetool
+@@ -386,6 +442,8 @@ namespace nodetool
          all.push_back({{pack(known.first), known.second}, double(work), 0});
        }
        by_work = !explore && m_config.min_total_work <= total;
@@ -282,7 +253,7 @@ index 97f8d9d..c84e613 100644
        if (by_work)
          for (auto& c : all)
            c.work = std::min(c.work, m_config.max_share * total);
-@@ -430,7 +488,22 @@ namespace nodetool
+@@ -450,7 +508,22 @@ namespace nodetool
      return route;
    }
  
@@ -306,10 +277,10 @@ index 97f8d9d..c84e613 100644
    {
      const auto route = make_route(entry);
      if (!route)
-@@ -439,6 +512,11 @@ namespace nodetool
+@@ -459,6 +532,11 @@ namespace nodetool
        return false;
      }
-     const std::string packet = stem::seal(*route, epee::strspan<std::uint8_t>(tx), nullptr, nullptr, m_config.puzzle);
+     const std::string packet = stem::seal(epee::to_span(*route), epee::strspan<std::uint8_t>(tx), nullptr, nullptr, m_config.puzzle);
 +    if (!packet.empty())
 +    {
 +      MCINFO("simtx", "SIMTX osend <" << name(packet) << "> " << what << " " << entry.str());
@@ -318,7 +289,15 @@ index 97f8d9d..c84e613 100644
      if (packet.empty() || !m_call.deliver(entry, stem::get_key_id(route->front().key), packet))
      {
        MDEBUG("Could not pass a packet to the first relay");
-@@ -562,7 +640,7 @@ namespace nodetool
+@@ -580,14 +658,14 @@ namespace nodetool
+     if (tx.empty())
+     {
+       const std::string own = take_own_ticket();
+-      if (own.empty() || !send_through(entry, ticket_mark + own))
++      if (own.empty() || !send_through(entry, ticket_mark + own, "ticket"))
+         send_decoy(entry, m_call.get_peers(), false);
+       return;
+     }
  
      MDEBUG("Sending " << id << " through an onion route");
      after(m_config.retry_min + exponential(m_config.retry_extra), [this, id] { check_tx(id); });
@@ -327,7 +306,7 @@ index 97f8d9d..c84e613 100644
      const std::lock_guard<std::mutex> lock{m_lock};
      const auto found = m_pending.find(id);
      if (found != m_pending.end())
-@@ -638,10 +716,12 @@ namespace nodetool
+@@ -663,10 +741,12 @@ namespace nodetool
      if (!entry_bad)
      {
        MDEBUG("No onion route worked for " << id << ", using Dandelion++");
@@ -340,7 +319,7 @@ index 97f8d9d..c84e613 100644
        MINFO("No onion route worked for " << id << " and the first hop loses packets, using Dandelion++ through a tested peer");
        return;
      }
-@@ -660,7 +740,7 @@ namespace nodetool
+@@ -685,7 +765,7 @@ namespace nodetool
        MDEBUG("Dropping an onion packet, too many");
        return;
      }
@@ -349,7 +328,7 @@ index 97f8d9d..c84e613 100644
    }
  
    bool onion_relay::is_allowed(const std::string& host, const std::string& packet)
-@@ -734,7 +814,7 @@ namespace nodetool
+@@ -759,7 +839,7 @@ namespace nodetool
      return std::chrono::milliseconds{std::int64_t(std::min<double>(quiet.count(), std::max<double>(m_config.min_relay_delay.count(), wait)))};
    }
  
@@ -358,7 +337,7 @@ index 97f8d9d..c84e613 100644
    {
      stem::opened opened;
      std::vector<stem::keypair> keys;
-@@ -769,11 +849,32 @@ namespace nodetool
+@@ -794,11 +874,32 @@ namespace nodetool
        }
      }
  
@@ -391,58 +370,77 @@ index 97f8d9d..c84e613 100644
        if (!next || !m_call.is_known_address(*next))
        {
          MDEBUG("Dropping an onion packet for an unknown address");
-@@ -789,11 +890,13 @@ namespace nodetool
+@@ -814,11 +915,13 @@ namespace nodetool
        break;
      }
      case stem::type::exit:
 +      MCINFO("simtx", "SIMTX oexit <" << name(packet) << ">");
        MDEBUG("Exit of an onion route, waiting before Dandelion++");
-       after(exponential(wait_for_load(m_config.exit_delay)), [this, tx = std::move(opened.data)] { m_call.on_exit_tx(tx); });
+       after(exponential(wait_for_load(m_config.exit_delay)), [this, data = std::move(opened.data)] { on_exit(data); });
        break;
      case stem::type::decoy:
      {
 +      MCINFO("simtx", "SIMTX odecoy <" << name(packet) << ">");
        MDEBUG("Got a decoy");
        const std::lock_guard<std::mutex> lock{m_lock};
-       if (m_receipts.insert(opened.data).second)
-@@ -871,6 +974,7 @@ namespace nodetool
-       const std::string packet = stem::seal(*route, {}, nullptr, &receipt, m_config.puzzle);
+       const std::string id = receipt_id(opened.data);
+@@ -917,6 +1020,7 @@ namespace nodetool
+       const std::string packet = stem::seal(epee::to_span(*route), {}, nullptr, &receipt, m_config.puzzle);
        if (packet.empty())
          return;
 +      MCINFO("simtx", "SIMTX osend <" << name(packet) << "> " << (explore ? "test" : "decoy") << " " << entry.str());
        const bool sent = m_call.deliver(entry, stem::get_key_id(route->front().key), packet);
        if (!sent)
        {
-@@ -1015,6 +1119,15 @@ namespace nodetool
+@@ -1070,6 +1174,15 @@ namespace nodetool
      }
      after(known.size() < m_config.enough_relays ? m_config.learn_interval : 12 * m_config.learn_interval, [this] { learn_loop(); });
      m_call.learn_key(known);
 +    {
 +      const std::lock_guard<std::mutex> lock{m_lock};
-+      const auto camp = trusted_camp_locked(std::chrono::steady_clock::now());
++      const auto camp = trusted_camp_locked();
 +      std::size_t spies = 0;
 +      for (const auto& k : camp)
-+        spies += is_spy(stem::get_key_id(k));
++        spies += m_keys.count(k) && is_spy(stem::get_key_id(m_keys.at(k)));
 +      if (++m_sim_rounds % 12 == 0)
 +        MCINFO("simtx", "SIMTX ocamp <00> " << m_keys.size() << "," << camp.size() << "," << spies);
 +    }
      check_a_key();
    }
  
-@@ -1200,6 +1313,8 @@ namespace nodetool
+@@ -1299,6 +1412,11 @@ namespace nodetool
  
-   std::uint64_t onion_relay::work_locked(const crypto::x25519_pubkey& relay, const std::chrono::steady_clock::time_point now) const
+   std::uint64_t onion_relay::work_locked(const address& relay, const std::chrono::steady_clock::time_point now) const
    {
 +    if (0 <= own_tickets())
-+      return tickets(stem::get_key_id(relay)) * m_config.ticket_difficulty;
-     const auto found = m_tickets.find(relay);
++    {
++      const auto known = m_keys.find(relay);
++      return known == m_keys.end() ? 0 : tickets(stem::get_key_id(known->second)) * m_config.ticket_difficulty;
++    }
+     const auto found = m_tickets.find(pack(relay));
      std::uint64_t sum = 0;
      if (found != m_tickets.end())
+@@ -1325,6 +1443,7 @@ namespace nodetool
+   void onion_relay::on_short_test(const address& entry, const address& relay, const address& last, const bool arrived)
+   {
+     const std::int64_t now = unix_time();
++    MCINFO("simtx", "SIMTX oshort <00> " << (relay == last ? "pair" : "relay") << "," << arrived);
+     const std::lock_guard<std::mutex> lock{m_lock};
+     if (relay == last)
+       m_pair_tests[{entry, last}] = {arrived, now};
+@@ -1432,6 +1551,7 @@ namespace nodetool
+     const std::string packet = stem::seal(epee::to_span(route), {}, nullptr, &receipt, m_config.puzzle);
+     if (packet.empty() || !m_call.deliver(entry, stem::get_key_id(route.front().key), packet))
+       return done(boost::none); // says nothing about the others
++    MCINFO("simtx", "SIMTX osend <" << name(packet) << "> test " << entry.str());
+     after(m_config.short_test_wait, [this, done, last, receipt] { done(m_call.has_arrived(last, receipt)); });
+   }
+ 
 diff --git a/src/p2p/onion_relay.h b/src/p2p/onion_relay.h
-index e34e74f..26b8121 100644
+index 24cf528..03215a6 100644
 --- a/src/p2p/onion_relay.h
 +++ b/src/p2p/onion_relay.h
-@@ -133,7 +133,11 @@ namespace nodetool
+@@ -140,7 +140,11 @@ namespace nodetool
        std::uint64_t min_total_work = never;
        //! Hops picked by work, the others evenly by address. The first is the kept peer. The last goes by address, because
        //! decoys end at an own peer, which often has no tickets.
@@ -453,9 +451,9 @@ index e34e74f..26b8121 100644
 +#endif
 +        }};
        double max_share = 0.05;                        //!< of all work, the most that counts for one relay
-       //! Camps: relays that passed decoys together. Spies that refuse honest relays end up in another camp. Txs only use
+       //! Camps: relays that passed short tests together. Spies that refuse honest relays end up in another camp. Txs only use
        //! the camp with most work (or most relays while tickets are rare) once it has this many relays.
-@@ -212,7 +216,7 @@ namespace nodetool
+@@ -223,7 +227,7 @@ namespace nodetool
      };
  
      void after(std::chrono::milliseconds delay, std::function<void()> todo);
@@ -464,21 +462,21 @@ index e34e74f..26b8121 100644
      void check_tx(const crypto::hash& id);
      //! Call `todo` at a random moment in every `window`. The moment does not depend on what there is to send.
      void every(std::chrono::milliseconds window, std::function<void()> todo);
-@@ -220,7 +224,7 @@ namespace nodetool
-     void beat_tick();
-     void beat_through(const address& entry);
-     void give_up_queued();
+@@ -234,7 +238,7 @@ namespace nodetool
+     std::string take_own_ticket(); //!< the next one to hand in, or nothing
+     void on_exit(const std::string& data);
+     boost::optional<address> pick_ticket_relay_locked() const;
 -    void open(const std::string& packet);
 +    void open(const std::string& packet, const std::string& from);
      std::chrono::milliseconds wait_for_load(std::chrono::milliseconds quiet); //!< also counts this packet
      bool is_allowed(const std::string& host, const std::string& packet); //!< false if `host` sent too many packets, or this relay is too busy
      void send_test();
-@@ -280,7 +284,7 @@ namespace nodetool
+@@ -303,7 +307,7 @@ namespace nodetool
      std::chrono::steady_clock::time_point m_fast_until;
      std::chrono::steady_clock::time_point m_started;
      std::map<address, std::chrono::steady_clock::time_point> m_bad_keys; //!< until then
 -    std::uint64_t m_tick = 0, m_beat_tick = 0;
 +    std::uint64_t m_tick = 0, m_beat_tick = 0, m_sim_rounds = 0;
      std::deque<std::chrono::steady_clock::time_point> m_load; //!< packets opened in the last `load_window`
-     std::deque<std::pair<std::chrono::steady_clock::time_point, std::vector<crypto::x25519_pubkey>>> m_arrived;
- 
+     struct result { bool arrived; std::int64_t at; };          //!< in seconds since 1970
+     std::map<std::pair<address, address>, result> m_pair_tests; //!< packets from one own peer to another

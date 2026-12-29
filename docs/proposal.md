@@ -150,6 +150,12 @@ The next packet is the next `A`, the next `tag` and the next body. Every packet 
 - Every hop has a fresh one-time key inside the encrypted header, so no key blinding is needed. This costs 32 bytes per hop.
 - Every `tag` covers the whole packet, including the payload. A spy cannot damage a packet at the entry and recognise it at the exit, because the next honest relay drops it. Sphinx cannot do this because it supports replies. This protocol has none.
 
+**Known flaws in Sphinx.** Sphinx appeared at a peer-reviewed conference (IEEE S&P 2009), but later papers found gaps in it.
+
+- The last relay could learn the length of the route from zero padding ([Kuhn et al.](https://arxiv.org/abs/1910.13772), IEEE S&P 2020). We fill unused space with random bytes.
+- Changes to the payload were only noticed at the end, so spies could mark packets. The same paper proves a variant without replies in which every relay checks the payload. Ours works like that too, but it handles keys differently, so that proof does not cover it.
+- The original proof used too weak an assumption ([Scherer et al.](https://arxiv.org/abs/2312.08028), PoPETs 2024).
+
 The largest transaction is 16336 − 4 × 96 = **15952 bytes**. Larger ones use Dandelion++.
 
 **Packet size.** All packets have one size, or a decoy could be told from a transaction. Traffic grows directly with it. Of 10,595 transactions from 250 random blocks of the 30 days before 28 December 2026, this share would fit:

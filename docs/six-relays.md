@@ -6,9 +6,12 @@ This is newer than the [proposal](proposal.md), which still describes four relay
 
 - **Six relays** instead of four. Each waits 3 to 10 seconds, less when it is busy.
 - **Picked by address.** By default, all hops after the first are picked evenly by address range, so nobody has to mine.
-- **Tickets, only with `--onion-tickets`.** A relay proves work by merge mining with its own P2Pool. A ticket is about 10 million hashes, at most 16 count, and each lasts 24 hours. The proof format is based on sech1's zero-fee transaction design; sech1 has not reviewed it. P2Pool is not changed.
+- **Tickets, only with `--onion-tickets`.** A miner merge mines for any relay with an own P2Pool. The ticket names the relay's address. A ticket is about 10 million hashes, at most 16 count, and each lasts 24 hours. The proof format is based on sech1's zero-fee transaction design; sech1 has not reviewed it. P2Pool is not changed.
 - **Two wheels, only with tickets.** Hop 1 is the peer you keep. Hops 2, 4 and 5 are picked by tickets, hops 3 and 6 evenly by address range. A spy then needs both mining power and many addresses. Below 100 tickets, all hops go by address.
-- **Trusted camp.** Relays that passed decoys on together form a camp, and transactions only use that camp. Spies that refuse honest relays end up outside.
+- **Short tests.** Own peer, one relay, own peer. Each shows whether that relay passes packets on, and it cannot tell that it is a test. The results are kept over a restart and when relays change their keys.
+- **Trusted camp.** Relays that passed short tests between the same own peers form a camp, and transactions only use that camp. It must let clearly more address ranges pass than it refuses, because spies that only work with each other form a camp too.
+- **Miners choose.** `--onion-mine-for <IP:port>`, repeated, gives an order. Each relay is used until it has 16 tickets. Then random relays from the trusted camp.
+- **Tickets leave through an onion route** in place of a decoy, and a node never shows its own ticket before another node does.
 - **Daily keys**, kept over a restart.
 - **HashWX puzzles** in every packet, one per relay. A relay only checks them when it is busy. Making a packet took 0.6 s of one laptop core, checking it 12 µs.
 - **A first hop that drops packets** is replaced once there is a camp. Own transactions that get lost count too.
@@ -30,7 +33,20 @@ Of the transactions sent at least 20 minutes before the end, 86% became public w
 
 98 transactions per version, one network, nodes 30 minutes old when the first is sent. Tickets are assigned instead of mined, and puzzles are off.
 
-**The newest version in small networks**, 12 of 39 relays are spies, 84 transactions each ([numbers](../results/six-relays/small-networks-4.txt)):
+The numbers above are from before the short tests.
+
+**Short tests against the old version**, 56 nodes, blocking spies, two networks each ([all numbers](../results/six-relays/short-tests/README.md)):
+
+| Spies | | Before | With short tests |
+|---|---|---:|---:|
+| 14 of 40 relays | public | 157 of 168 | 168 of 168 |
+| 14 of 40 relays | trusted camp after 20 min | 77 of 84 | 81 of 84 |
+| 14 of 40 relays | trusted camp at the end | 84 of 84 | 82 of 84 |
+| 21 of 44 relays | public | 111 of 168 | 168 of 168 |
+| 21 of 44 relays | trusted camp after 20 min | 34 of 70 | 65 of 70 |
+| 21 of 44 relays | trusted camp at the end | 57 of 70 | 66 of 70 |
+
+**Small networks before the short tests**, 12 of 39 relays are spies, 84 transactions each ([numbers](../results/six-relays/small-networks-4.txt)):
 
 | Version | Spies | Public | Named |
 |---|---|---:|---:|
@@ -70,10 +86,11 @@ The last fix was meant to replace a first hop that drops packets. **It never did
 
 ## What does not work yet
 
-- **New nodes under attack.** With 49% blocking spies, 77% of nodes have no trusted relay after 30 minutes, and their transactions get stuck. This comes first.
-- Spies get into the camps by routes with only spies on them: about 13% of a camp under blocking.
+- **New nodes under attack in a large network.** Short tests helped in networks with 44 relays. With 200, a model gives 26% of nodes a trusted camp after 60 minutes at 49% blocking spies, and 76% after 90. Thousands of relays would take far longer.
+- **Spies that work with both sides.** A spy that passes packets for honest relays and for other spies can join both camps into one. Then spies are trusted. Nothing stops this yet.
+- **Tickets can probably be matched to a P2Pool wallet.** Only a 32-bit number is missing to compute the hidden part again from public P2Pool data. We read this from the source code and have not tried it. Many tickets of one miner also give spies many chances to find the sender.
 - With 8 relays, 11 of 1,000 nodes changed their first hop although nobody blocked. We have not looked into why.
-- **With tickets, mining relays must show themselves.** Their address becomes public together with proof of mining. If honest miners do not want that, spies can take over the mining wheel with about 12 kH/s. [More](../README.md#optional-p2pool-mining-picks-some-of-the-hops)
+- **With few honest miners,** spies can take over the mining wheel with about 12 kH/s. [More](../README.md#optional-p2pool-mining-picks-some-of-the-hops)
 - Relays with many tickets are public, so they are targets.
 - Splitting mining over many relays counts fully, while a big miner with one relay is capped. In the model, about 31% of all mining gives 49% of the counted tickets.
 - Nothing measured on a Raspberry Pi.
@@ -88,4 +105,4 @@ git -C external/hashwx checkout 74b567a31276a4c5d7cb232a5b7639467f49f961
 git apply ../onion-stem/patches/six-relays/onion-stem.patch
 ```
 
-Tickets need `--onion-stem --onion-tickets --onion-p2pool-api <P2Pool's --data-api folder>`, and P2Pool started with `--merge-mine 127.0.0.1:<rpc port> relay`. `simulation-only.patch` goes on top and is only for simulations. The network generator needs `gen.py` from [txrelay-v2-sim](https://github.com/plowsof/txrelay-v2-sim).
+Mining tickets needs `--onion-stem --onion-tickets --onion-p2pool-api <P2Pool's --data-api folder>`, and P2Pool started with `--merge-mine 127.0.0.1:<rpc port> relay`. `simulation-only.patch` goes on top and is only for simulations. The runs with short tests used the same code without the newest ticket changes, which are off by default. The network generator needs `gen.py` from [txrelay-v2-sim](https://github.com/plowsof/txrelay-v2-sim).

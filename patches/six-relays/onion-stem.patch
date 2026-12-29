@@ -27,7 +27,7 @@ index d5885f0b1..a207c00fc 100644
        return 1024 * 1024 * 128; // 128 MB (max packet is a bit less than 100 MB though)
      case cryptonote::NOTIFY_NEW_TRANSACTIONS::ID:
 diff --git a/src/cryptonote_config.h b/src/cryptonote_config.h
-index 71680e4d1..2510ac3b5 100644
+index 71680e4d1..5f12cdc67 100644
 --- a/src/cryptonote_config.h
 +++ b/src/cryptonote_config.h
 @@ -106,6 +106,7 @@ static_assert(CURRENCY_PROTOCOL_MAX_OBJECT_REQUEST_COUNT >= BLOCKS_SYNCHRONIZING
@@ -38,12 +38,13 @@ index 71680e4d1..2510ac3b5 100644
  #define CRYPTONOTE_DANDELIONPP_FLUFF_PROBABILITY 20 // out of 100
  #define CRYPTONOTE_DANDELIONPP_MIN_EPOCH         10 // minutes
  #define CRYPTONOTE_DANDELIONPP_EPOCH_RANGE       30 // seconds
-@@ -175,6 +176,8 @@ static_assert(CURRENCY_PROTOCOL_MAX_OBJECT_REQUEST_COUNT >= BLOCKS_SYNCHRONIZING
+@@ -175,6 +176,9 @@ static_assert(CURRENCY_PROTOCOL_MAX_OBJECT_REQUEST_COUNT >= BLOCKS_SYNCHRONIZING
  #define CRYPTONOTE_BLOCKCHAINDATA_FILENAME      "data.mdb"
  #define CRYPTONOTE_BLOCKCHAINDATA_LOCK_FILENAME "lock.mdb"
  #define P2P_NET_DATA_FILENAME                   "p2pstate.bin"
 +#define P2P_ONION_ENTRY_FILENAME                "onion_first_hop.txt"
 +#define P2P_ONION_KEYS_FILENAME                 "onion_keys.txt"
++#define P2P_ONION_TESTS_FILENAME                 "onion_tests.txt"
  #define MINER_CONFIG_FILE_NAME                  "miner_conf.json"
  
  #define THREAD_STACK_SIZE                       5 * 1024 * 1024
@@ -423,10 +424,10 @@ index 000000000..18726dff4
 +} // net
 diff --git a/src/net/onion_stem.cpp b/src/net/onion_stem.cpp
 new file mode 100644
-index 000000000..4830b1e37
+index 000000000..dc6445278
 --- /dev/null
 +++ b/src/net/onion_stem.cpp
-@@ -0,0 +1,236 @@
+@@ -0,0 +1,237 @@
 +#include "onion_stem.h"
 +
 +#include <algorithm>
@@ -537,16 +538,17 @@ index 000000000..4830b1e37
 +        return out;
 +    }
 +
-+    std::string seal(const std::array<relay, hops>& route, const epee::span<const std::uint8_t> tx, random_bytes* random, std::string* const receipt, const std::uint64_t puzzle)
++    std::string seal(const epee::span<const relay> route, const epee::span<const std::uint8_t> tx, random_bytes* random, std::string* const receipt, const std::uint64_t puzzle)
 +    {
-+        if (max_tx_size < tx.size())
++        const std::size_t count = route.size();
++        if (count == 0 || hops < count || max_tx_size < tx.size())
 +            return {};
 +        if (!random)
 +            random = [] (std::size_t size, std::uint8_t* out) { crypto::rand(size, out); };
 +
 +        std::array<crypto::x25519_pubkey, hops> one_time;
 +        std::array<hop_keys, hops> keys;
-+        for (std::size_t i = 0; i < hops; ++i)
++        for (std::size_t i = 0; i < count; ++i)
 +        {
 +            crypto::x25519_secret_key secret;
 +            random(sizeof(secret.data), secret.data);
@@ -558,7 +560,7 @@ index 000000000..4830b1e37
 +
 +        // what the relays before the exit will have appended
 +        std::string filler;
-+        for (std::size_t i = 0; i < hops - 1; ++i)
++        for (std::size_t i = 0; i + 1 < count; ++i)
 +        {
 +            filler.append(header_size, '\0');
 +            std::string stream(body_size + header_size, '\0');
@@ -578,10 +580,10 @@ index 000000000..4830b1e37
 +        random(body.size() - used, reinterpret_cast<std::uint8_t*>(&body[used]));
 +        if (receipt)
 +            *receipt = tx.empty() ? body.substr(header_size, receipt_size) : std::string{};
-+        apply_stream(keys[hops - 1], body);
++        apply_stream(keys[count - 1], body);
 +        body += filler;
 +
-+        for (std::size_t i = hops; 0 < i--; )
++        for (std::size_t i = count; 0 < i--; )
 +        {
 +            std::string packet(reinterpret_cast<const char*>(one_time[i].data), 32);
 +            packet.resize(prefix_size);
@@ -665,7 +667,7 @@ index 000000000..4830b1e37
 +} // net
 diff --git a/src/net/onion_stem.h b/src/net/onion_stem.h
 new file mode 100644
-index 000000000..164ed4bc8
+index 000000000..a58f065bf
 --- /dev/null
 +++ b/src/net/onion_stem.h
 @@ -0,0 +1,71 @@
@@ -725,13 +727,13 @@ index 000000000..164ed4bc8
 +
 +    key_id get_key_id(const crypto::x25519_pubkey& key);
 +
-+    /*! \param route Entry relay first.
++    /*! \param route Entry relay first. Up to `hops`. A shorter one looks the same to every relay, and is only for tests.
 +        \param tx Empty makes a decoy.
 +        \param random Only replaced by tests.
 +        \param receipt If not null, set to the receipt of a decoy.
 +        \param puzzle Difficulty of the puzzle for every relay.
 +        \return Packet for the first relay, or an empty string if `tx` is too large. */
-+    std::string seal(const std::array<relay, hops>& route, epee::span<const std::uint8_t> tx, random_bytes* random = nullptr, std::string* receipt = nullptr, std::uint64_t puzzle = 1);
++    std::string seal(epee::span<const relay> route, epee::span<const std::uint8_t> tx, random_bytes* random = nullptr, std::string* receipt = nullptr, std::uint64_t puzzle = 1);
 +
 +    //! \return True if the puzzle of `packet` was solved for the relay with `key`. Much cheaper than what it cost to solve.
 +    bool is_paid(const crypto::x25519_pubkey& key, const std::string& packet, std::uint64_t puzzle);
@@ -741,21 +743,22 @@ index 000000000..164ed4bc8
 +} // onion_stem
 +} // net
 diff --git a/src/p2p/net_node.cpp b/src/p2p/net_node.cpp
-index 355eb8074..d4b3b3c8e 100644
+index 355eb8074..c473dee21 100644
 --- a/src/p2p/net_node.cpp
 +++ b/src/p2p/net_node.cpp
-@@ -169,6 +169,9 @@ namespace nodetool
+@@ -169,6 +169,10 @@ namespace nodetool
      const command_line::arg_descriptor<bool> arg_no_sync = {"no-sync", "Don't synchronize the blockchain with other peers", false};
      const command_line::arg_descriptor<bool> arg_enable_dns_blocklist = {"enable-dns-blocklist", "Apply realtime blocklist from DNS", false};
  
 +    const command_line::arg_descriptor<std::string> arg_onion_p2pool_api = {"onion-p2pool-api", "P2Pool's --data-api folder, needed to mine relay tickets safely", ""};
-+    const command_line::arg_descriptor<bool> arg_onion_tickets = {"onion-tickets", "Experimental: pick some of the relays by P2Pool mining, and with --onion-p2pool-api mine relay tickets. Everyone can then see that this address mines"};
++    const command_line::arg_descriptor<bool> arg_onion_tickets = {"onion-tickets", "Experimental: pick some of the relays by P2Pool mining, and with --onion-p2pool-api mine relay tickets, see --onion-mine-for. A ticket can lead to the P2Pool wallet, not to this node"};
++    const command_line::arg_descriptor<std::vector<std::string> > arg_onion_mine_for = {"onion-mine-for", "Relay to mine relay tickets for, <IP:port>. Repeat it for more: the next one is used once those before it have enough. Then, or without this option, random relays that passed tests"};
 +    const command_line::arg_descriptor<bool> arg_onion_stem = {"onion-stem", "Experimental, only for simulations: send own txs through several relays before Dandelion++, and relay for others"};
      const command_line::arg_descriptor<bool>        arg_no_igd  = {"no-igd", "Disable UPnP port mapping"};
      const command_line::arg_descriptor<std::string> arg_igd = {"igd", "UPnP port mapping (disabled)", "disabled"};
      const command_line::arg_descriptor<bool>        arg_p2p_use_ipv6  = {"p2p-use-ipv6", "Enable IPv6 for p2p", false};
 diff --git a/src/p2p/net_node.h b/src/p2p/net_node.h
-index 4dfe23291..84c9208e6 100644
+index 4dfe23291..bcecbe7c2 100644
 --- a/src/p2p/net_node.h
 +++ b/src/p2p/net_node.h
 @@ -57,6 +57,7 @@
@@ -809,7 +812,7 @@ index 4dfe23291..84c9208e6 100644
  
  
      //----------------- levin_commands_handler -------------------------------------------------------------
-@@ -540,6 +561,11 @@ namespace nodetool
+@@ -540,6 +561,12 @@ namespace nodetool
      std::map<epee::net_utils::zone, network_zone> m_network_zones;
  
      pending_pingbacks m_pending_pingbacks;
@@ -817,22 +820,24 @@ index 4dfe23291..84c9208e6 100644
 +    boost::mutex m_onion_entry_lock;
 +    std::string m_onion_p2pool_api;
 +    bool m_onion_tickets = false;
++    std::vector<epee::net_utils::network_address> m_onion_mine_for;
 +    boost::optional<epee::net_utils::network_address> m_onion_entry; //!< the first hop of own txs, kept over a restart
  
      std::map<std::string, time_t> m_conn_fails_cache;
      epee::critical_section m_conn_fails_cache_lock;
-@@ -584,6 +610,9 @@ namespace nodetool
+@@ -584,6 +611,10 @@ namespace nodetool
      extern const command_line::arg_descriptor<std::vector<std::string> > arg_anonymous_inbound;
      extern const command_line::arg_descriptor<std::string> arg_ban_list;
      extern const command_line::arg_descriptor<bool> arg_p2p_hide_my_port;
 +    extern const command_line::arg_descriptor<bool> arg_onion_stem;
 +    extern const command_line::arg_descriptor<std::string> arg_onion_p2pool_api;
 +    extern const command_line::arg_descriptor<bool> arg_onion_tickets;
++    extern const command_line::arg_descriptor<std::vector<std::string> > arg_onion_mine_for;
      extern const command_line::arg_descriptor<bool> arg_no_sync;
      extern const command_line::arg_descriptor<bool> arg_enable_dns_blocklist;
  
 diff --git a/src/p2p/net_node.inl b/src/p2p/net_node.inl
-index 5e60d01e4..b68449b01 100644
+index 5e60d01e4..48bc51b1c 100644
 --- a/src/p2p/net_node.inl
 +++ b/src/p2p/net_node.inl
 @@ -31,6 +31,8 @@
@@ -852,29 +857,40 @@ index 5e60d01e4..b68449b01 100644
  #include "storages/levin_abstract_invoke2.h"
  #include "cryptonote_core/cryptonote_core.h"
  #include "net/parse.h"
-@@ -279,6 +282,9 @@ namespace nodetool
+@@ -279,6 +282,10 @@ namespace nodetool
      command_line::add_arg(desc, arg_anonymous_inbound);
      command_line::add_arg(desc, arg_ban_list);
      command_line::add_arg(desc, arg_p2p_hide_my_port);
 +    command_line::add_arg(desc, arg_onion_stem);
 +    command_line::add_arg(desc, arg_onion_p2pool_api);
 +    command_line::add_arg(desc, arg_onion_tickets);
++    command_line::add_arg(desc, arg_onion_mine_for);
      command_line::add_arg(desc, arg_no_sync);
      command_line::add_arg(desc, arg_enable_dns_blocklist);
      command_line::add_arg(desc, arg_no_igd);
-@@ -1267,6 +1273,11 @@ namespace nodetool
+@@ -1267,6 +1274,21 @@ namespace nodetool
      if(m_external_port)
        MDEBUG("External port defined as " << m_external_port);
  
 +    m_onion_tickets = command_line::get_arg(vm, arg_onion_tickets);
 +    m_onion_p2pool_api = m_onion_tickets ? command_line::get_arg(vm, arg_onion_p2pool_api) : std::string{};
++    for (const std::string& relay : command_line::get_arg(vm, arg_onion_mine_for))
++    {
++      const auto address = net::get_network_address(relay, 0);
++      if (!address || !address->port() || address->get_zone() != epee::net_utils::zone::public_)
++      {
++        MCERROR("global", "--onion-mine-for needs <IP:port>, not " << relay);
++        return false;
++      }
++      m_onion_mine_for.push_back(*address);
++    }
 +    if (command_line::get_arg(vm, arg_onion_stem) && !m_offline && public_zone.m_connect == &public_connect)
 +      init_onion_relay();
 +
      return res;
    }
    //-----------------------------------------------------------------------------------
-@@ -1317,6 +1328,9 @@ namespace nodetool
+@@ -1317,6 +1339,9 @@ namespace nodetool
        if (zone.first != epee::net_utils::zone::public_)
          schedule_anonymous_peer_sync(zone.second);
  
@@ -884,7 +900,7 @@ index 5e60d01e4..b68449b01 100644
      //here you can set worker threads count
      int thrds_count = 10;
      boost::thread::attributes attrs;
-@@ -1346,6 +1360,8 @@ namespace nodetool
+@@ -1346,6 +1371,8 @@ namespace nodetool
    {
      m_pending_pingbacks.stop();
      kill();
@@ -893,7 +909,7 @@ index 5e60d01e4..b68449b01 100644
  
      if (!m_offline)
      {
-@@ -1379,6 +1395,7 @@ namespace nodetool
+@@ -1379,6 +1406,7 @@ namespace nodetool
        MWARNING("Failed to save config to file " << state_file_path);
        return false;
      }
@@ -901,7 +917,7 @@ index 5e60d01e4..b68449b01 100644
      CATCH_ENTRY_L0("node_server::store", false);
      return true;
    }
-@@ -1392,6 +1409,8 @@ namespace nodetool
+@@ -1392,6 +1420,8 @@ namespace nodetool
        return true;
      }
      m_pending_pingbacks.stop();
@@ -910,7 +926,7 @@ index 5e60d01e4..b68449b01 100644
      MDEBUG("[node] stopping server payload handler");
      m_payload_handler.stop();
  
-@@ -1467,6 +1486,8 @@ namespace nodetool
+@@ -1467,6 +1497,8 @@ namespace nodetool
          add_host_fail(context.m_remote_address);
          return;
        }
@@ -919,7 +935,7 @@ index 5e60d01e4..b68449b01 100644
        hsh_result = true;
        if(!just_take_peerlist)
        {
-@@ -2507,6 +2528,32 @@ namespace nodetool
+@@ -2507,6 +2539,32 @@ namespace nodetool
      if (origin != enet::zone::invalid)
        return send(*m_network_zones.begin()); // send all txs received via p2p over public network
  
@@ -952,7 +968,7 @@ index 5e60d01e4..b68449b01 100644
      if (m_network_zones.size() <= 2)
        return send(*m_network_zones.rbegin()); // see static asserts below; sends over anonymity network iff enabled
  
-@@ -2856,6 +2903,7 @@ namespace nodetool
+@@ -2856,6 +2914,7 @@ namespace nodetool
      for (const auto &e: rsp.local_peerlist_new)
        context.sent_addresses.insert(e.adr);
      get_local_node_data(rsp.node_data, zone);
@@ -960,7 +976,7 @@ index 5e60d01e4..b68449b01 100644
      m_payload_handler.get_payload_sync_data(rsp.payload_data);
      LOG_DEBUG_CC(context, "COMMAND_HANDSHAKE");
      return 1;
-@@ -3306,4 +3354,354 @@ namespace nodetool
+@@ -3306,4 +3365,357 @@ namespace nodetool
        return {std::move(con)};
      return boost::none;
    }
@@ -1012,11 +1028,11 @@ index 5e60d01e4..b68449b01 100644
 +      if (!con)
 +        return boost::none;
 +      COMMAND_ONION_RECEIPT::request arg{};
-+      arg.receipt = receipt;
++      arg.id = onion_relay::receipt_id(receipt);
 +      const auto answer = invoke_and_wait<COMMAND_ONION_RECEIPT>(*con, arg);
 +      if (!answer)
 +        return boost::none;
-+      return answer->arrived;
++      return answer->receipt == receipt;
 +    };
 +    call.is_known_address = [this, &zone] (const epee::net_utils::network_address& address)
 +    {
@@ -1115,6 +1131,8 @@ index 5e60d01e4..b68449b01 100644
 +    };
 +    onion_relay::settings config{};
 +    config.key_file = m_config_folder + "/" + P2P_ONION_KEYS_FILENAME;
++    config.mine_for = m_onion_mine_for;
++    config.tests_file = m_config_folder + "/" + P2P_ONION_TESTS_FILENAME;
 +    call.tickets.min_difficulty = config.ticket_difficulty;
 +    if (m_nettype == cryptonote::FAKECHAIN)
 +    {
@@ -1218,7 +1236,8 @@ index 5e60d01e4..b68449b01 100644
 +  template<class t_payload_net_handler>
 +  int node_server<t_payload_net_handler>::handle_onion_receipt(int command, COMMAND_ONION_RECEIPT::request& arg, COMMAND_ONION_RECEIPT::response& rsp, p2p_connection_context& context)
 +  {
-+    rsp.arrived = m_onion && m_onion->has_receipt(arg.receipt);
++    if (m_onion)
++      rsp.receipt = m_onion->take_receipt(arg.id);
 +    return 1;
 +  }
 +  //-----------------------------------------------------------------------------------
@@ -1317,18 +1336,21 @@ index 5e60d01e4..b68449b01 100644
  }
 diff --git a/src/p2p/onion_relay.cpp b/src/p2p/onion_relay.cpp
 new file mode 100644
-index 000000000..97f8d9db0
+index 000000000..d6b14f08c
 --- /dev/null
 +++ b/src/p2p/onion_relay.cpp
-@@ -0,0 +1,1286 @@
+@@ -0,0 +1,1601 @@
 +#include "onion_relay.h"
 +
 +#include <boost/asio/executor_work_guard.hpp>
 +#include <boost/asio/post.hpp>
 +#include <boost/asio/steady_timer.hpp>
 +#include <algorithm>
++#include <cmath>
 +#include <cstring>
++#include <limits>
 +#include <random>
++#include <tuple>
 +
 +#include "crypto/crypto.h"
 +#include "cryptonote_basic/difficulty.h"
@@ -1358,6 +1380,14 @@ index 000000000..97f8d9db0
 +      crypto::random_device random{};
 +      return std::chrono::milliseconds{std::int64_t(std::exponential_distribution<double>{1.0 / average.count()}(random))};
 +    }
++
++    std::int64_t unix_time()
++    {
++      return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
++    }
++
++    //! Before a ticket that leaves a route. No tx starts with a zero, because its version is at least 1.
++    const std::string ticket_mark{"\0relay ticket", 13};
 +
 +    std::string prefix(const stem::address& where, const std::size_t ipv4, const std::size_t ipv6)
 +    {
@@ -1478,6 +1508,7 @@ index 000000000..97f8d9db0
 +  void onion_relay::start()
 +  {
 +    m_started = std::chrono::steady_clock::now();
++    load_tests();
 +    for (unsigned i = 0; i < m_config.threads; ++i)
 +    {
 +      m_threads.emplace_back([this] {
@@ -1497,11 +1528,14 @@ index 000000000..97f8d9db0
 +        every(m_config.beat_window, [this] { beat(); });
 +    }
 +    if (m_config.test_window.count())
++    {
 +      every(m_config.test_window, [this] { send_test(); });
++      every(m_config.test_window, [this] { send_short_test(); });
++    }
 +    if (m_config.test_window.count() && m_config.start_test_window.count() && m_config.start_test_window < m_config.test_window)
 +      every(m_config.start_test_window, [this] {
 +        if (std::chrono::steady_clock::now() - m_started < m_config.start_phase && !trusted_camp_size())
-+          send_test();
++          send_short_test();
 +      });
 +    if (m_config.learn_interval.count())
 +      after(m_config.learn_interval, [this] { learn_loop(); });
@@ -1521,6 +1555,11 @@ index 000000000..97f8d9db0
 +    for (auto& thread : m_threads)
 +      if (thread.joinable())
 +        thread.join();
++    if (!m_threads.empty())
++    {
++      const std::lock_guard<std::mutex> lock{m_lock};
++      save_tests_locked();
++    }
 +    m_threads.clear();
 +  }
 +
@@ -1679,12 +1718,12 @@ index 000000000..97f8d9db0
 +        return boost::none;
 +      route[0] = {pack(entry), found->second};
 +      std::uint64_t total = 0;
-+      const auto camp = explore ? decltype(trusted_camp_locked(now)){} : trusted_camp_locked(now);
++      const auto camp = explore ? std::set<address>{} : trusted_camp_locked();
 +      for (const auto& known : m_keys)
 +      {
-+        if (!camp.empty() && !camp.count(known.second))
++        if (!camp.empty() && !camp.count(known.first))
 +          continue;
-+        const std::uint64_t work = work_locked(known.second, now);
++        const std::uint64_t work = work_locked(known.first, now);
 +        total += work;
 +        all.push_back({{pack(known.first), known.second}, double(work), 0});
 +      }
@@ -1761,7 +1800,7 @@ index 000000000..97f8d9db0
 +      MDEBUG("No onion route");
 +      return false;
 +    }
-+    const std::string packet = stem::seal(*route, epee::strspan<std::uint8_t>(tx), nullptr, nullptr, m_config.puzzle);
++    const std::string packet = stem::seal(epee::to_span(*route), epee::strspan<std::uint8_t>(tx), nullptr, nullptr, m_config.puzzle);
 +    if (packet.empty() || !m_call.deliver(entry, stem::get_key_id(route->front().key), packet))
 +    {
 +      MDEBUG("Could not pass a packet to the first relay");
@@ -1770,7 +1809,7 @@ index 000000000..97f8d9db0
 +    MDEBUG("Passed a packet to the first relay");
 +    // routes only leave the first hop out of the camp, once there is one
 +    const std::lock_guard<std::mutex> lock{m_lock};
-+    return trusted_camp_locked(std::chrono::steady_clock::now()).count(route->back().key) != 0;
++    return is_trusted_locked(route->back());
 +  }
 +
 +  bool onion_relay::send(std::string tx, const crypto::hash& id)
@@ -1862,7 +1901,7 @@ index 000000000..97f8d9db0
 +    }
 +  }
 +
-+  //! Always exactly one packet: a tx if one waits, otherwise a decoy.
++  //! Always exactly one packet: a tx if one waits, then an own ticket, otherwise a decoy.
 +  void onion_relay::beat_through(const address& entry)
 +  {
 +    std::string tx;
@@ -1881,7 +1920,12 @@ index 000000000..97f8d9db0
 +      }
 +    }
 +    if (tx.empty())
-+      return send_decoy(entry, m_call.get_peers(), false);
++    {
++      const std::string own = take_own_ticket();
++      if (own.empty() || !send_through(entry, ticket_mark + own))
++        send_decoy(entry, m_call.get_peers(), false);
++      return;
++    }
 +
 +    MDEBUG("Sending " << id << " through an onion route");
 +    after(m_config.retry_min + exponential(m_config.retry_extra), [this, id] { check_tx(id); });
@@ -2113,14 +2157,15 @@ index 000000000..97f8d9db0
 +    }
 +    case stem::type::exit:
 +      MDEBUG("Exit of an onion route, waiting before Dandelion++");
-+      after(exponential(wait_for_load(m_config.exit_delay)), [this, tx = std::move(opened.data)] { m_call.on_exit_tx(tx); });
++      after(exponential(wait_for_load(m_config.exit_delay)), [this, data = std::move(opened.data)] { on_exit(data); });
 +      break;
 +    case stem::type::decoy:
 +    {
 +      MDEBUG("Got a decoy");
 +      const std::lock_guard<std::mutex> lock{m_lock};
-+      if (m_receipts.insert(opened.data).second)
-+        m_receipts_order.push_back(opened.data);
++      const std::string id = receipt_id(opened.data);
++      if (m_receipts.emplace(id, opened.data).second)
++        m_receipts_order.push_back(id);
 +      if (max_receipts < m_receipts_order.size())
 +      {
 +        m_receipts.erase(m_receipts_order.front());
@@ -2129,6 +2174,31 @@ index 000000000..97f8d9db0
 +      break;
 +    }
 +    }
++  }
++
++  void onion_relay::on_exit(const std::string& data)
++  {
++    if (data.compare(0, ticket_mark.size(), ticket_mark) != 0)
++      return m_call.on_exit_tx(data);
++    const bool ok = add_ticket(data.substr(ticket_mark.size()));
++    MDEBUG("A relay ticket came through an onion route, " << (ok ? "stored" : "refused"));
++  }
++
++  std::string onion_relay::take_own_ticket()
++  {
++    const auto now = std::chrono::steady_clock::now();
++    const std::lock_guard<std::mutex> lock{m_lock};
++    // only through trusted relays, because a spy as first hop could name the miner
++    if (m_config.min_camp && trusted_camp_locked().empty())
++      return {};
++    for (auto& relay : m_tickets)
++      for (auto& t : relay.second)
++        if (t.second.job != crypto::null_hash && t.second.next <= now && now - t.second.at < m_config.ticket_life)
++        {
++          t.second.next = now + m_config.hand_in_again;
++          return t.second.blob;
++        }
++    return {};
 +  }
 +
 +  void onion_relay::send_test()
@@ -2173,10 +2243,9 @@ index 000000000..97f8d9db0
 +    {
 +      // To a trusted peer if there is one: txs end at trusted relays too, and only such a decoy tests the first hop
 +      const std::lock_guard<std::mutex> lock{m_lock};
-+      const auto camp = trusted_camp_locked(std::chrono::steady_clock::now());
++      const auto camp = trusted_camp_locked();
 +      std::stable_partition(peers.begin(), peers.end(), [&] (const address& peer) {
-+        const auto known = m_keys.find(peer);
-+        return known != m_keys.end() && camp.count(known->second);
++        return camp.count(peer) != 0;
 +      });
 +    }
 +    for (const address& last : peers)
@@ -2187,11 +2256,7 @@ index 000000000..97f8d9db0
 +      if (!route)
 +        continue;
 +      std::string receipt;
-+      std::vector<crypto::x25519_pubkey> keys;
-+      // Not the last one: it only has to take the packet, so a spy that passes nothing on would look good
-+      for (std::size_t i = 0; i + 1 < route->size(); ++i)
-+        keys.push_back((*route)[i].key);
-+      const std::string packet = stem::seal(*route, {}, nullptr, &receipt, m_config.puzzle);
++      const std::string packet = stem::seal(epee::to_span(*route), {}, nullptr, &receipt, m_config.puzzle);
 +      if (packet.empty())
 +        return;
 +      const bool sent = m_call.deliver(entry, stem::get_key_id(route->front().key), packet);
@@ -2206,14 +2271,12 @@ index 000000000..97f8d9db0
 +      if (!explore)
 +      {
 +        const std::lock_guard<std::mutex> lock{m_lock};
-+        by_camp = trusted_camp_locked(std::chrono::steady_clock::now()).count(route->back().key) != 0;
++        by_camp = is_trusted_locked(route->back());
 +      }
-+      after(m_config.decoy_wait, [this, entry, last, receipt, keys, by_camp] {
++      after(m_config.decoy_wait, [this, entry, last, receipt, by_camp] {
 +        const auto arrived = m_call.has_arrived(last, receipt);
 +        if (!arrived)
 +          return;
-+        if (*arrived)
-+          on_route_arrived(keys);
 +        on_decoy_result(entry, *arrived);
 +        if (by_camp)
 +          on_camp_result(entry, *arrived);
@@ -2233,10 +2296,22 @@ index 000000000..97f8d9db0
 +      lost.pop_front();
 +  }
 +
-+  bool onion_relay::has_receipt(const std::string& receipt)
++  std::string onion_relay::receipt_id(const std::string& receipt)
++  {
++    crypto::hash id;
++    crypto::cn_fast_hash(receipt.data(), receipt.size(), id);
++    return {id.data, sizeof(id.data)};
++  }
++
++  std::string onion_relay::take_receipt(const std::string& id)
 +  {
 +    const std::lock_guard<std::mutex> lock{m_lock};
-+    return m_receipts.erase(receipt) != 0;
++    const auto found = m_receipts.find(id);
++    if (found == m_receipts.end())
++      return {};
++    const std::string out = std::move(found->second);
++    m_receipts.erase(found);
++    return out;
 +  }
 +
 +  boost::optional<onion_relay::address> onion_relay::find_better_entry(const address& entry, const std::vector<address>& peers) const
@@ -2288,11 +2363,10 @@ index 000000000..97f8d9db0
 +    peers.erase(std::remove(peers.begin(), peers.end(), entry), peers.end());
 +    {
 +      const std::lock_guard<std::mutex> lock{m_lock};
-+      const auto camp = trusted_camp_locked(std::chrono::steady_clock::now());
++      const auto camp = trusted_camp_locked();
 +      for (const address& peer : peers)
 +      {
-+        const auto known = m_keys.find(peer);
-+        if (known != m_keys.end() && camp.count(known->second))
++        if (camp.count(peer))
 +          trusted.push_back(peer);
 +      }
 +    }
@@ -2354,15 +2428,11 @@ index 000000000..97f8d9db0
 +    }
 +    if (ticket_problem())
 +      return false;
++    const auto relay = pick_ticket_relay_locked();
++    if (!relay)
++      return false;
 +    onion_ticket::descriptor what{};
-+    update_own_locked();
-+    {
-+      // the next key too, once it exists, so that it has tickets when it takes over
-+      const own_key& current = current_locked();
-+      what.relay = current.pair.key;
-+      if (&current != &m_own.back() && crypto::rand_idx(std::size_t{2}))
-+        what.relay = m_own.back().pair.key;
-+    }
++    what.relay = pack(*relay);
 +    crypto::rand(sizeof(what.salt.data), reinterpret_cast<std::uint8_t*>(what.salt.data));
 +    what.height = height;
 +    what.parent = parent;
@@ -2379,6 +2449,34 @@ index 000000000..97f8d9db0
 +    }
 +    m_job_at = now;
 +    return true;
++  }
++
++  boost::optional<onion_relay::address> onion_relay::pick_ticket_relay() const
++  {
++    const std::lock_guard<std::mutex> lock{m_lock};
++    return pick_ticket_relay_locked();
++  }
++
++  boost::optional<onion_relay::address> onion_relay::pick_ticket_relay_locked() const
++  {
++    const auto now = std::chrono::steady_clock::now();
++    const auto is_full = [&] (const address& a) {
++      const auto found = m_tickets.find(pack(a));
++      return found != m_tickets.end() && m_config.tickets_per_relay <= std::size_t(std::count_if(found->second.begin(), found->second.end(),
++        [&] (const auto& t) { return now - t.second.at <= m_config.ticket_life; }));
++    };
++    for (const address& a : m_config.mine_for)
++      if (!is_full(a))
++        return a;
++    // every /24 gets the same chance, as in routes
++    std::map<std::string, std::vector<address>> nets;
++    for (const address& a : trusted_camp_locked())
++      if (!is_full(a))
++        nets[prefix(pack(a), 3, 4)].push_back(a);
++    if (nets.empty())
++      return boost::none;
++    const auto& net = std::next(nets.begin(), crypto::rand_idx(nets.size()))->second;
++    return net[crypto::rand_idx(net.size())];
 +  }
 +
 +  const char* onion_relay::ticket_problem() const
@@ -2422,10 +2520,12 @@ index 000000000..97f8d9db0
 +          it = it->second.job == aux ? relay.second.erase(it) : std::next(it);
 +      return false;
 +    }
-+    const bool ok = store_ticket(t, false, aux);
++    const bool ok = add_own_ticket(t, aux);
 +    MINFO("Own relay ticket " << (ok ? "stored" : "refused"));
 +    return ok;
 +  }
++
++  bool onion_relay::add_own_ticket(const onion_ticket::ticket& t, const crypto::hash& job) { return store_ticket(t, false, job); }
 +
 +  bool onion_relay::add_ticket(const std::string& blob)
 +  {
@@ -2433,22 +2533,43 @@ index 000000000..97f8d9db0
 +    return onion_ticket::from_blob(blob, t) && store_ticket(t, true);
 +  }
 +
++  bool onion_relay::remember_locked(std::set<crypto::hash>& seen, std::deque<crypto::hash>& order, const crypto::hash& id) const
++  {
++    if (!seen.insert(id).second)
++      return false;
++    order.push_back(id);
++    if (m_config.max_ticket_ids < order.size())
++    {
++      seen.erase(order.front());
++      order.pop_front();
++    }
++    return true;
++  }
++
 +  bool onion_relay::store_ticket(const onion_ticket::ticket& t, const bool check, const crypto::hash& job)
 +  {
-+    const crypto::hash id = onion_ticket::id_of(t);
++    const crypto::hash id = onion_ticket::id_of(t); // the same for changed copies, so only a checked ticket may claim it
++    const std::string blob = onion_ticket::to_blob(t);
++    if (check)
 +    {
 +      const std::lock_guard<std::mutex> lock{m_lock};
-+      if (!m_ticket_ids.insert(id).second)
-+        return false;
-+      m_ticket_ids_order.push_back(id);
-+      if (m_config.max_ticket_ids < m_ticket_ids_order.size())
++      const auto relay = m_tickets.find(t.what.relay);
++      if (relay != m_tickets.end())
 +      {
-+        m_ticket_ids.erase(m_ticket_ids_order.front());
-+        m_ticket_ids_order.pop_front();
++        const auto own = relay->second.find(id);
++        if (own != relay->second.end() && own->second.blob == blob)
++          own->second.job = crypto::null_hash; // an own ticket that comes back from another node is no secret any more
 +      }
++      if (m_ticket_ids.count(id) || !remember_locked(m_ticket_blobs, m_ticket_blobs_order, crypto::cn_fast_hash(blob.data(), blob.size())))
++        return false;
 +    }
 +    std::uint64_t work = t.what.difficulty;
-+    if (check)
++    if (check && m_call.check_ticket)
++    {
++      if (!m_call.check_ticket(t))
++        return false;
++    }
++    else if (check)
 +    {
 +      const auto r = onion_ticket::check(t, m_call.tickets);
 +      if (!r.ok)
@@ -2460,6 +2581,8 @@ index 000000000..97f8d9db0
 +    }
 +    const auto now = std::chrono::steady_clock::now();
 +    const std::lock_guard<std::mutex> lock{m_lock};
++    if (!remember_locked(m_ticket_ids, m_ticket_ids_order, id))
++      return false;
 +    auto relay = m_tickets.find(t.what.relay);
 +    if (relay == m_tickets.end())
 +    {
@@ -2470,7 +2593,7 @@ index 000000000..97f8d9db0
 +    auto& mine = relay->second;
 +    for (auto it = mine.begin(); it != mine.end(); )
 +      it = m_config.ticket_life < now - it->second.at ? mine.erase(it) : std::next(it);
-+    mine.emplace(id, stored_ticket{onion_ticket::to_blob(t), work, now, job});
++    mine.emplace(id, stored_ticket{blob, work, now, job, now + m_config.own_ticket_wait}); // a later share of the same job can still cancel it
 +    if (m_config.tickets_per_relay < mine.size())
 +    {
 +      auto least = mine.begin();
@@ -2479,55 +2602,50 @@ index 000000000..97f8d9db0
 +          least = it;
 +      mine.erase(least);
 +    }
-+    MDEBUG("Stored a relay ticket for " << epee::string_tools::pod_to_hex(t.what.relay) << ", " << mine.size() << " for this relay");
++    MDEBUG("Stored a relay ticket for " << (unpack(t.what.relay) ? unpack(t.what.relay)->str() : "nobody") << ", " << mine.size() << " for this relay");
 +    return true;
 +  }
 +
-+  void onion_relay::add_unchecked_work(const crypto::x25519_pubkey& relay, const std::uint64_t work)
++  void onion_relay::add_unchecked_work(const address& relay, const std::uint64_t work)
 +  {
 +    crypto::hash id;
 +    crypto::rand(sizeof(id.data), reinterpret_cast<std::uint8_t*>(id.data));
 +    const std::lock_guard<std::mutex> lock{m_lock};
-+    m_tickets[relay].emplace(id, stored_ticket{std::string{}, work, std::chrono::steady_clock::now(), crypto::null_hash});
++    m_tickets[pack(relay)].emplace(id, stored_ticket{std::string{}, work, std::chrono::steady_clock::now(), crypto::null_hash, {}});
 +  }
 +
 +  std::vector<std::string> onion_relay::get_tickets() const
 +  {
-+    std::vector<std::string> own, others;
++    std::vector<std::string> out;
 +    const auto now = std::chrono::steady_clock::now();
 +    {
 +      const std::lock_guard<std::mutex> lock{m_lock};
 +      for (const auto& relay : m_tickets)
 +        for (const auto& t : relay.second)
 +        {
-+          if (m_config.ticket_life < now - t.second.at || t.second.blob.empty())
-+            continue;
-+          if (t.second.job == crypto::null_hash)
-+            others.push_back(t.second.blob);
-+          else if (m_config.own_ticket_wait <= now - t.second.at) // a later share of the same job can still cancel it
-+            own.push_back(t.second.blob);
++          if (now - t.second.at <= m_config.ticket_life && !t.second.blob.empty() && t.second.job == crypto::null_hash)
++            out.push_back(t.second.blob);
 +        }
 +    }
-+    std::shuffle(others.begin(), others.end(), crypto::random_device{});
-+    own.insert(own.end(), others.begin(), others.end());
-+    if (m_config.tickets_per_answer < own.size())
-+      own.resize(m_config.tickets_per_answer);
-+    return own;
++    std::shuffle(out.begin(), out.end(), crypto::random_device{});
++    if (m_config.tickets_per_answer < out.size())
++      out.resize(m_config.tickets_per_answer);
++    return out;
 +  }
 +
-+  std::uint64_t onion_relay::work(const crypto::x25519_pubkey& relay) const
++  std::uint64_t onion_relay::work(const address& relay) const
 +  {
 +    const std::lock_guard<std::mutex> lock{m_lock};
 +    return work_locked(relay, std::chrono::steady_clock::now());
 +  }
 +
-+  std::uint64_t onion_relay::work_locked(const crypto::x25519_pubkey& relay, const std::chrono::steady_clock::time_point now) const
++  std::uint64_t onion_relay::work_locked(const address& relay, const std::chrono::steady_clock::time_point now) const
 +  {
-+    const auto found = m_tickets.find(relay);
++    const auto found = m_tickets.find(pack(relay));
 +    std::uint64_t sum = 0;
 +    if (found != m_tickets.end())
 +      for (const auto& t : found->second)
-+        if (now - t.second.at <= m_config.ticket_life)
++        if (now - t.second.at <= m_config.ticket_life && t.second.job == crypto::null_hash) // own secret ones would change the routes
 +          sum += t.second.work;
 +    return sum;
 +  }
@@ -2546,73 +2664,289 @@ index 000000000..97f8d9db0
 +    MDEBUG("Learned " << added << " relay tickets of " << blobs.size());
 +  }
 +
-+  void onion_relay::on_route_arrived(const std::vector<crypto::x25519_pubkey>& route)
++  void onion_relay::on_short_test(const address& entry, const address& relay, const address& last, const bool arrived)
 +  {
-+    const auto now = std::chrono::steady_clock::now();
++    const std::int64_t now = unix_time();
 +    const std::lock_guard<std::mutex> lock{m_lock};
-+    m_arrived.emplace_back(now, route);
-+    while (!m_arrived.empty() && (m_config.max_arrived_routes < m_arrived.size() || m_config.route_life < now - m_arrived.front().first))
-+      m_arrived.pop_front();
++    if (relay == last)
++      m_pair_tests[{entry, last}] = {arrived, now};
++    else
++      m_relay_tests[entry][relay] = {arrived, now};
++    if (++m_results % 20 == 0)
++      save_tests_locked();
 +  }
 +
-+  std::set<crypto::x25519_pubkey, onion_relay::key_less> onion_relay::trusted_camp_locked(const std::chrono::steady_clock::time_point now) const
++  void onion_relay::send_short_test()
 +  {
-+    // Relays on one route that arrived work with each other. Joined over all such routes, honest relays form one camp,
-+    // because they never refuse each other. Spies that refuse them can only form camps of their own.
-+    std::map<crypto::x25519_pubkey, crypto::x25519_pubkey, key_less> parent;
-+    const std::function<crypto::x25519_pubkey(const crypto::x25519_pubkey&)> root = [&] (const crypto::x25519_pubkey& k) {
-+      auto it = parent.find(k);
-+      if (it == parent.end())
-+        return parent[k] = k;
-+      if (std::memcmp(it->second.data, k.data, sizeof(k.data)) == 0)
-+        return k;
-+      return it->second = root(it->second);
-+    };
-+    for (const auto& route : m_arrived)
++    std::vector<address> peers = m_call.get_peers();
++    std::vector<stem::relay> route;
++    address entry, relay, last;
 +    {
-+      if (m_config.route_life < now - route.first || route.second.empty())
-+        continue;
-+      const auto first = root(route.second.front());
-+      for (const auto& k : route.second)
-+        parent[root(k)] = first;
-+    }
-+    std::map<crypto::x25519_pubkey, std::set<crypto::x25519_pubkey, key_less>, key_less> camps;
-+    for (const auto& k : parent)
-+      camps[root(k.first)].insert(k.first);
-+    std::uint64_t total = 0;
-+    for (const auto& k : parent)
-+      total += work_locked(k.first, now);
-+    const bool by_work = m_config.min_total_work <= total;
-+    const std::set<crypto::x25519_pubkey, key_less>* best = nullptr;
-+    std::uint64_t best_score = 0;
-+    for (const auto& camp : camps)
-+    {
-+      std::uint64_t score = 0;
-+      for (const auto& k : camp.second)
-+        score += by_work ? std::uint64_t(std::min<double>(work_locked(k, now), m_config.max_share * total)) : 1;
-+      if (!best || best_score < score)
++      const std::lock_guard<std::mutex> lock{m_lock};
++      peers.erase(std::remove_if(peers.begin(), peers.end(), [this] (const address& a) { return !m_keys.count(a); }), peers.end());
++      const auto camps = own_camps_locked();
++      const auto camp_of = [&] (const address& a) { const auto found = camps.find(a); return found == camps.end() ? a : found->second; };
++      const auto apart = [] (const address& a, const address& b) { return prefix(pack(a), 2, 4) != prefix(pack(b), 2, 4); };
++      const auto one_way = [&] (const address& a, const address& b) { const auto found = m_pair_tests.find({a, b}); return found != m_pair_tests.end() && found->second.arrived; };
++
++      m_own_peers.insert(peers.begin(), peers.end());
++
++      // First two own peers that pass packets to each other, both ways at once. Then everyone else is tested between them,
++      // other own peers first. Pairs of own peers that this camp refused show whether there is another camp.
++      std::vector<std::pair<address, address>> back, fresh, good;
++      const auto refused = [&] (const address& a) {
++        return !camps.count(a) && std::any_of(m_relay_tests.begin(), m_relay_tests.end(), [&] (const auto& by_entry) {
++          const auto found = by_entry.second.find(a);
++          return found != by_entry.second.end() && !found->second.arrived;
++        });
++      };
++      for (const address& a : peers)
++        for (const address& b : peers)
++        {
++          if (a == b || !apart(a, b))
++            continue;
++          if (camps.count(a) && camp_of(a) == camp_of(b))
++            good.emplace_back(a, b);
++        }
++      for (const address& a : peers)
++        for (const address& b : peers)
++        {
++          if (a == b || !apart(a, b) || (camps.count(a) && camp_of(a) == camp_of(b)))
++            continue;
++          if (!m_testing.count({a, b}) && !m_pair_tests.count({a, b}) && (good.empty() || (refused(a) && refused(b))))
++            (one_way(b, a) || m_testing.count({b, a}) ? back : fresh).emplace_back(a, b);
++        }
++      const auto& pairs = back.empty() ? fresh : back;
++      if (!pairs.empty() && (good.empty() || ++m_short_tests % 4 == 0))
 +      {
-+        best = &camp.second;
-+        best_score = score;
++        std::tie(entry, last) = pairs[crypto::rand_idx(pairs.size())];
++        relay = last;
++      }
++      else if (!good.empty())
++      {
++        std::tie(entry, last) = good[crypto::rand_idx(good.size())];
++        // a relay that this camp has not tried yet, or else the one tried longest ago
++        std::map<address, std::int64_t> tried;
++        for (const auto& by_entry : m_relay_tests)
++          if (camp_of(by_entry.first) == camp_of(entry))
++            for (const auto& r : by_entry.second)
++              tried[r.first] = std::max(tried[r.first], r.second.at);
++        std::vector<address> choice;
++        bool own = false;
++        std::int64_t oldest = std::numeric_limits<std::int64_t>::max();
++        for (const auto& known : m_keys)
++        {
++          const address& a = known.first;
++          if (a == entry || a == last || camps.count(a) || m_testing.count({camp_of(entry), a}) || !apart(a, entry) || !apart(a, last))
++            continue;
++          const auto found = tried.find(a);
++          const std::int64_t at = found == tried.end() ? 0 : found->second;
++          const bool is_own = !at && m_own_peers.count(a);
++          if (at < oldest || (is_own && !own))
++          {
++            choice.clear();
++            own = is_own;
++            oldest = at;
++          }
++          if (at == oldest && is_own == own)
++            choice.push_back(a);
++        }
++        if (choice.empty())
++          return;
++        relay = choice[crypto::rand_idx(choice.size())];
++      }
++      else
++        return;
++      route.push_back({pack(entry), m_keys.at(entry)});
++      if (relay != last)
++        route.push_back({pack(relay), m_keys.at(relay)});
++      route.push_back({pack(last), m_keys.at(last)});
++      m_testing.insert({relay == last ? entry : camp_of(entry), relay});
++    }
++    const auto done = [this, entry, relay, last] (const boost::optional<bool> arrived) {
++      if (arrived)
++        on_short_test(entry, relay, last, *arrived);
++      const std::lock_guard<std::mutex> lock{m_lock};
++      for (auto it = m_testing.begin(); it != m_testing.end(); )
++        it = it->second == relay && (relay != last || it->first == entry) ? m_testing.erase(it) : std::next(it);
++    };
++    std::string receipt;
++    const std::string packet = stem::seal(epee::to_span(route), {}, nullptr, &receipt, m_config.puzzle);
++    if (packet.empty() || !m_call.deliver(entry, stem::get_key_id(route.front().key), packet))
++      return done(boost::none); // says nothing about the others
++    after(m_config.short_test_wait, [this, done, last, receipt] { done(m_call.has_arrived(last, receipt)); });
++  }
++
++  std::map<onion_relay::address, onion_relay::address> onion_relay::own_camps_locked() const
++  {
++    std::map<address, address> name;
++    const auto join = [&name] (const address& a, const address& b) {
++      const address from = name.emplace(a, a).first->second, to = name.emplace(b, b).first->second;
++      for (auto& n : name)
++        if (n.second == from)
++          n.second = to;
++    };
++    const std::int64_t oldest = unix_time() - m_config.test_life.count();
++    for (const auto& pair : m_pair_tests)
++    {
++      // both ways, or a spy that takes packets but passes none on would look good
++      const address &a = pair.first.first, &b = pair.first.second;
++      const auto back = m_pair_tests.find({b, a});
++      if (!pair.second.arrived || pair.second.at < oldest || back == m_pair_tests.end() || !back->second.arrived || back->second.at < oldest)
++        continue;
++      join(a, b);
++    }
++    for (const auto& by_entry : m_relay_tests)
++      if (name.count(by_entry.first))
++        for (const auto& r : by_entry.second)
++          if (r.second.arrived && oldest <= r.second.at && m_own_peers.count(r.first))
++            join(r.first, by_entry.first);
++    return name;
++  }
++
++  std::set<onion_relay::address> onion_relay::trusted_camp_locked() const
++  {
++    const auto own = own_camps_locked();
++    const std::int64_t oldest = unix_time() - m_config.test_life.count();
++    struct camp { std::set<address> passed; std::map<address, result> relays; };
++    std::map<address, camp> camps;
++    for (const auto& peer : own)
++      camps[peer.second].passed.insert(peer.first);
++    for (const auto& by_entry : m_relay_tests)
++    {
++      const auto found = own.find(by_entry.first);
++      if (found == own.end())
++        continue;
++      for (const auto& r : by_entry.second)
++      {
++        if (r.second.at < oldest)
++          continue;
++        auto& newest = camps[found->second].relays.emplace(r.first, r.second).first->second;
++        if (newest.at < r.second.at)
++          newest = r.second;
 +      }
 +    }
-+    if (!best || best->size() < m_config.min_camp)
++
++    const auto now = std::chrono::steady_clock::now();
++    const auto work = [&] (const address& a) { return m_keys.count(a) ? work_locked(a, now) : 0; };
++    std::uint64_t total = 0;
++    std::set<std::string> all;
++    for (const auto& known : m_keys)
++    {
++      total += work_locked(known.first, now);
++      all.insert(prefix(pack(known.first), 3, 4));
++    }
++    const bool by_work = m_config.min_total_work <= total;
++
++    const std::set<address>* best = nullptr;
++    double best_score = 0;
++    for (auto& c : camps)
++    {
++      std::set<address>& passed = c.second.passed;
++      std::set<address> refused;
++      for (const auto& r : c.second.relays)
++        (r.second.arrived ? passed : refused).insert(r.first);
++      for (const auto& peer : own)
++        if (peer.second != c.first)
++          refused.insert(peer.first);
++      if (passed.size() < m_config.min_camp)
++        continue;
++      double yes = 0, no = 0;
++      bool enough = false;
++      if (by_work)
++      {
++        for (const address& a : passed)
++          yes += std::min<double>(work(a), m_config.max_share * total);
++        for (const address& a : refused)
++          no += std::min<double>(work(a), m_config.max_share * total);
++        enough = no < yes && m_config.max_share < yes / total;
++      }
++      else
++      {
++        // spies often own many addresses in one /24
++        std::set<std::string> passed_nets, refused_nets;
++        for (const address& a : passed)
++          passed_nets.insert(prefix(pack(a), 3, 4));
++        for (const address& a : refused)
++          if (!passed_nets.count(prefix(pack(a), 3, 4)))
++            refused_nets.insert(prefix(pack(a), 3, 4));
++        yes = passed_nets.size();
++        no = refused_nets.size();
++        enough = m_config.camp_lead * std::sqrt(yes + no) <= yes - no || (no < yes && m_config.camp_all * all.size() <= yes + no);
++      }
++      if (enough && best_score < yes)
++      {
++        best = &passed;
++        best_score = yes;
++      }
++    }
++    if (!best)
 +      return {};
 +    return *best;
++  }
++
++  void onion_relay::save_tests_locked() const
++  {
++    if (m_config.tests_file.empty())
++      return;
++    std::ostringstream out;
++    const auto write = [&out] (const address& entry, const address& relay, const bool pair, const result& r) {
++      const auto a = pack(entry), b = pack(relay);
++      out << epee::to_hex::string(epee::to_span(a)) << ' ' << epee::to_hex::string(epee::to_span(b)) << ' ' << pair << ' ' << r.arrived << ' ' << r.at << '\n';
++    };
++    for (const auto& t : m_pair_tests)
++      write(t.first.first, t.first.second, true, t.second);
++    for (const auto& by_entry : m_relay_tests)
++      for (const auto& t : by_entry.second)
++        write(by_entry.first, t.first, false, t.second);
++    if (!epee::file_io_utils::save_string_to_file(m_config.tests_file, out.str()))
++      MWARNING("Could not save the results of the onion tests");
++  }
++
++  void onion_relay::load_tests()
++  {
++    std::string saved;
++    if (m_config.tests_file.empty() || !epee::file_io_utils::load_file_to_string(m_config.tests_file, saved))
++      return;
++    const std::int64_t now = unix_time();
++    const std::lock_guard<std::mutex> lock{m_lock};
++    std::istringstream in{saved};
++    std::string a, b;
++    bool pair = false;
++    result r{};
++    while (in >> a >> b >> pair >> r.arrived >> r.at)
++    {
++      stem::address from, to;
++      if (!epee::from_hex::to_buffer(epee::to_mut_span(from), a) || !epee::from_hex::to_buffer(epee::to_mut_span(to), b))
++        break;
++      const auto entry = unpack(from), relay = unpack(to);
++      if (!entry || !relay || now < r.at || r.at < now - m_config.test_life.count())
++        continue;
++      if (pair)
++        m_pair_tests[{*entry, *relay}] = r;
++      else
++        m_relay_tests[*entry][*relay] = r;
++    }
++  }
++
++  bool onion_relay::is_trusted_locked(const stem::relay& relay) const
++  {
++    const auto where = unpack(relay.where);
++    return where && trusted_camp_locked().count(*where);
 +  }
 +
 +  std::size_t onion_relay::trusted_camp_size() const
 +  {
 +    const std::lock_guard<std::mutex> lock{m_lock};
-+    return trusted_camp_locked(std::chrono::steady_clock::now()).size();
++    return trusted_camp_locked().size();
 +  }
 +}
 diff --git a/src/p2p/onion_relay.h b/src/p2p/onion_relay.h
 new file mode 100644
-index 000000000..e34e74f8f
+index 000000000..24cf52839
 --- /dev/null
 +++ b/src/p2p/onion_relay.h
-@@ -0,0 +1,290 @@
+@@ -0,0 +1,320 @@
 +//! \file Sends own txs through three relays, and relays packets of others. Prototype for simulations.
 +
 +#pragma once
@@ -2661,6 +2995,7 @@ index 000000000..e34e74f8f
 +      std::function<bool(const std::string& tx, const address& peer)> give_up_via; //!< plain Dandelion++ through this peer
 +      std::function<void(const std::map<address, crypto::x25519_pubkey>& known)> learn_key; //!< handshake with one more node
 +      onion_ticket::chain tickets;                            //!< to check tickets against the blockchain
++      std::function<bool(const onion_ticket::ticket&)> check_ticket; //!< only for tests, instead of the real check
 +      std::function<std::vector<std::string>(const address&)> fetch_tickets; //!< ask a relay for the tickets it knows
 +      //! Difficulty of P2Pool shares (from its data API), 0 if unknown. Without it no own tickets are made: a share
 +      //! publishes the job next to the miner's wallet, so tickets of that job would name the miner.
@@ -2680,8 +3015,9 @@ index 000000000..e34e74f8f
 +      double random_fast_share = 0.1;
 +      std::chrono::milliseconds test_window{120000};  //!< the same for decoys through the other peers, to compare them
 +      //! Tests are more frequent after a start, until there is a trusted camp, but not for longer than `start_phase`.
-+      std::chrono::milliseconds start_test_window{20000};
++      std::chrono::milliseconds start_test_window{10000};
 +      std::chrono::milliseconds start_phase{7200000};
++      std::chrono::milliseconds short_test_wait{90000}; //!< like `decoy_wait`, for the two waits of a short test
 +      std::chrono::milliseconds relay_delay{10000};   //!< average wait of every relay before passing a packet on, when quiet
 +      //! A busy relay waits less: on average as long as `load_packets` others take to come in, but at least this.
 +      std::chrono::milliseconds min_relay_delay{3000};
@@ -2705,8 +3041,7 @@ index 000000000..e34e74f8f
 +      std::chrono::milliseconds learn_interval{5000}; //!< 0 for never
 +      unsigned tries = 4;
 +      std::size_t min_relays = 20;
-+      //! Own onion keys: a new one every `key_life`, made `key_early` before it is used so that P2Pool can mine
-+      //! tickets for it in time. An old key still opens packets for `key_life` after the next one took over, then its
++      //! Own onion keys: a new one every `key_life`, made `key_early` before it is used. An old key still opens packets for `key_life` after the next one took over, then its
 +      //! secret is deleted. Peers learn the key again when theirs is `key_refresh` old.
 +      std::chrono::seconds key_life{24 * 3600};
 +      std::chrono::seconds key_early{4 * 3600};
@@ -2739,9 +3074,15 @@ index 000000000..e34e74f8f
 +      std::size_t max_ticket_ids = 200000;            //!< remembered so that no work counts twice
 +      std::size_t tickets_per_answer = 256;
 +      std::chrono::milliseconds ticket_life{std::chrono::hours{24}};
-+      std::chrono::milliseconds ticket_interval{600000};
-+      std::chrono::milliseconds own_ticket_wait{60000}; //!< own tickets are shared once this old, after their job ended //!< ask one relay for its tickets, 0 for never
-+      //! Off by default: relays are picked evenly by /24, because a relay with tickets shows everyone that its address mines.
++      std::chrono::milliseconds ticket_interval{600000}; //!< ask one peer for its tickets, 0 for never
++      //! Relays to mine for, in this order, each until it has `tickets_per_relay`. After that, or if this is empty, random
++      //! ones from the trusted camp that have fewer.
++      std::vector<address> mine_for;
++      //! Own tickets leave through an onion route, like a tx, once their job ended. Again after `hand_in_again`, until
++      //! another node shows that it has the ticket.
++      std::chrono::milliseconds own_ticket_wait{60000};
++      std::chrono::milliseconds hand_in_again{3600000};
++      //! Off by default: relays are picked evenly by /24, because few miners may take part.
 +      //! With `--onion-tickets`, `work_hops` are picked by proven work once all tickets together show this much. Before that
 +      //! by /24, so that a few miners do not carry all traffic while tickets are rare.
 +      static constexpr const std::uint64_t never = std::numeric_limits<std::uint64_t>::max();
@@ -2750,11 +3091,15 @@ index 000000000..e34e74f8f
 +      //! decoys end at an own peer, which often has no tickets.
 +      std::array<bool, net::onion_stem::hops> work_hops{{false, true, false, true, true, false}};
 +      double max_share = 0.05;                        //!< of all work, the most that counts for one relay
-+      //! Camps: relays that passed decoys together. Spies that refuse honest relays end up in another camp. Txs only use
++      //! Camps: relays that passed short tests together. Spies that refuse honest relays end up in another camp. Txs only use
 +      //! the camp with most work (or most relays while tickets are rare) once it has this many relays.
 +      std::size_t min_camp = 20;
-+      std::size_t max_arrived_routes = 2000;
-+      std::chrono::milliseconds route_life{std::chrono::hours{24}};
++      //! Blocking spies pass packets to each other, so they look like a camp too. A camp is only trusted if it lets clearly
++      //! more /24 pass than it refuses: `camp_lead` standard deviations, or any lead once this share of all was tried.
++      double camp_lead = 2;
++      double camp_all = 0.95;
++      std::chrono::seconds test_life{7 * 24 * 3600};
++      std::string tests_file;                         //!< keeps the results over a restart; empty for none
 +    };
 +
 +    onion_relay(callbacks call, settings config);
@@ -2783,8 +3128,9 @@ index 000000000..e34e74f8f
 +    //! \return False if there are not enough relays, or the first hop is none. Then the caller has to send it.
 +    bool send(std::string tx, const crypto::hash& id);
 +
-+    //! \return True once if a decoy with this receipt ended here
-+    bool has_receipt(const std::string& receipt);
++    static std::string receipt_id(const std::string& receipt); //!< asks for a receipt without showing it
++    //! \return Once the receipt with this ID, if its decoy ended here, otherwise nothing
++    std::string take_receipt(const std::string& id);
 +
 +    //! \return The peer to use instead of `entry`, if `entry` loses clearly more decoys than this node's typical peer.
 +    boost::optional<address> find_better_entry(const address& entry, const std::vector<address>& peers) const;
@@ -2798,26 +3144,25 @@ index 000000000..e34e74f8f
 +    bool aux_solution(const crypto::hash& aux, const std::string& block_blob, const std::vector<crypto::hash>& aux_branch);
 +    //! A ticket from another node. \return False if it was seen before or is not valid.
 +    bool add_ticket(const std::string& blob);
-+    std::vector<std::string> get_tickets() const;  //!< own first, then others at random
-+    std::uint64_t work(const crypto::x25519_pubkey& relay) const; //!< proven by the stored tickets
++    //! At random. Never an own one that no other node showed yet, because that names this node as the miner.
++    std::vector<std::string> get_tickets() const;
++    boost::optional<address> pick_ticket_relay() const; //!< the one to mine for now. Public only for tests
++    bool add_own_ticket(const onion_ticket::ticket& t, const crypto::hash& job); //!< already checked. Public only for tests
++    std::uint64_t work(const address& relay) const; //!< proven by the stored tickets
 +    crypto::hash chain_id() const { return onion_ticket::chain_id(m_call.tickets.genesis); }
 +    //! Work without a ticket. Only for tests and simulations, never shared.
-+    void add_unchecked_work(const crypto::x25519_pubkey& relay, std::uint64_t work);
++    void add_unchecked_work(const address& relay, std::uint64_t work);
 +    //! Entry first. `explore` for decoys: every known relay by /24, so that relays outside the camp can show they work.
 +    //! Public only for tests.
 +    boost::optional<std::array<net::onion_stem::relay, net::onion_stem::hops>> make_route(const address& entry, const address* last = nullptr, bool explore = false) const;
-+    //! A decoy through these relays arrived. Public only for tests.
-+    void on_route_arrived(const std::vector<crypto::x25519_pubkey>& route);
++    //! A short test from `entry` over `relay` to `last` ended. If `relay` is `last`, it tested only these two. Public only for tests.
++    void on_short_test(const address& entry, const address& relay, const address& last, bool arrived);
 +    std::size_t trusted_camp_size() const; //!< 0 while the camp rule is not used
 +
 +    static net::onion_stem::address pack(const address& where);
 +    static boost::optional<address> unpack(const net::onion_stem::address& where);
 +
 +  private:
-+    struct key_less
-+    {
-+      bool operator()(const crypto::x25519_pubkey& a, const crypto::x25519_pubkey& b) const { return std::memcmp(a.data, b.data, sizeof(a.data)) < 0; }
-+    };
 +    struct pending
 +    {
 +      std::string tx;
@@ -2835,10 +3180,19 @@ index 000000000..e34e74f8f
 +    void beat_tick();
 +    void beat_through(const address& entry);
 +    void give_up_queued();
++    std::string take_own_ticket(); //!< the next one to hand in, or nothing
++    void on_exit(const std::string& data);
++    boost::optional<address> pick_ticket_relay_locked() const;
 +    void open(const std::string& packet);
 +    std::chrono::milliseconds wait_for_load(std::chrono::milliseconds quiet); //!< also counts this packet
 +    bool is_allowed(const std::string& host, const std::string& packet); //!< false if `host` sent too many packets, or this relay is too busy
 +    void send_test();
++    //! Own peer, one relay, own peer: shows whether that relay passes packets on. A full route fails if any relay does, which
++    //! says little about each. Relays cannot tell the difference.
++    void send_short_test();
++    bool is_trusted_locked(const net::onion_stem::relay& relay) const;
++    void load_tests();
++    void save_tests_locked() const;
 +    //! Beats draw their route like a tx, or spies on it could tell them apart. Only tests of other peers `explore`.
 +    void send_decoy(const address& entry, std::vector<address> peers, bool explore);
 +    void check_entry();
@@ -2848,7 +3202,8 @@ index 000000000..e34e74f8f
 +    void check_a_key();
 +    //! `job` is set for own tickets
 +    bool store_ticket(const onion_ticket::ticket& t, bool check, const crypto::hash& job = crypto::null_hash);
-+    std::uint64_t work_locked(const crypto::x25519_pubkey& relay, std::chrono::steady_clock::time_point now) const;
++    bool remember_locked(std::set<crypto::hash>& seen, std::deque<crypto::hash>& order, const crypto::hash& id) const; //!< false if known
++    std::uint64_t work_locked(const address& relay, std::chrono::steady_clock::time_point now) const;
 +
 +    const callbacks m_call;
 +    const settings m_config;
@@ -2878,17 +3233,19 @@ index 000000000..e34e74f8f
 +    boost::optional<address> m_entry;              //!< at the last beat
 +    std::set<std::string> m_seen;
 +    std::deque<std::string> m_seen_order;
-+    std::set<std::string> m_receipts;
++    std::map<std::string, std::string> m_receipts;  //!< by ID
 +    std::deque<std::string> m_receipts_order;
 +    std::map<address, std::deque<bool>> m_lost;     //!< per first hop, oldest first
 +    std::pair<boost::optional<address>, std::deque<bool>> m_camp_lost; //!< the first hop, and its beats through the camp
 +    std::chrono::steady_clock::time_point m_next_replace;
 +
-+    struct stored_ticket { std::string blob; std::uint64_t work; std::chrono::steady_clock::time_point at; crypto::hash job; };
++    struct stored_ticket { std::string blob; std::uint64_t work; std::chrono::steady_clock::time_point at; crypto::hash job; std::chrono::steady_clock::time_point next; }; //!< `job` only for own ones that no other node showed yet, `next`: hand in then
 +    std::set<crypto::hash> m_burned_jobs;           //!< jobs that P2Pool may have published in a share
-+    std::map<crypto::x25519_pubkey, std::map<crypto::hash, stored_ticket>, key_less> m_tickets; //!< by relay, then by ticket ID
-+    std::set<crypto::hash> m_ticket_ids;            //!< claimed before the check and never released, as in sech1's 12.4
++    std::map<net::onion_stem::address, std::map<crypto::hash, stored_ticket>> m_tickets; //!< by relay, then by ticket ID
++    std::set<crypto::hash> m_ticket_ids;            //!< of valid tickets, so that no work counts twice
 +    std::deque<crypto::hash> m_ticket_ids_order;
++    std::set<crypto::hash> m_ticket_blobs;          //!< whole tickets, good or bad, so that none is checked twice
++    std::deque<crypto::hash> m_ticket_blobs_order;
 +    std::map<crypto::hash, onion_ticket::descriptor> m_jobs; //!< own merge-mining jobs, by leaf
 +    std::deque<crypto::hash> m_jobs_order;
 +    std::chrono::steady_clock::time_point m_job_at;
@@ -2897,15 +3254,22 @@ index 000000000..e34e74f8f
 +    std::map<address, std::chrono::steady_clock::time_point> m_bad_keys; //!< until then
 +    std::uint64_t m_tick = 0, m_beat_tick = 0;
 +    std::deque<std::chrono::steady_clock::time_point> m_load; //!< packets opened in the last `load_window`
-+    std::deque<std::pair<std::chrono::steady_clock::time_point, std::vector<crypto::x25519_pubkey>>> m_arrived;
++    struct result { bool arrived; std::int64_t at; };          //!< in seconds since 1970
++    std::map<std::pair<address, address>, result> m_pair_tests; //!< packets from one own peer to another
++    std::map<address, std::map<address, result>> m_relay_tests; //!< by the first own peer, then by relay
++    std::set<std::pair<address, address>> m_testing;            //!< waiting for the result
++    std::uint64_t m_short_tests = 0, m_results = 0;
++    std::set<address> m_own_peers;                              //!< since the start
 +
 +    //! The camp that txs use, empty while the rule is not used. Needs `m_lock`.
-+    std::set<crypto::x25519_pubkey, key_less> trusted_camp_locked(std::chrono::steady_clock::time_point now) const;
++    std::set<address> trusted_camp_locked() const;
++    //! Own peers that passed each other packets both ways, or a packet between two others of that camp, joined: peer -> name of its camp. Needs `m_lock`.
++    std::map<address, address> own_camps_locked() const;
 +  };
 +}
 diff --git a/src/p2p/onion_ticket.cpp b/src/p2p/onion_ticket.cpp
 new file mode 100644
-index 000000000..685abd50e
+index 000000000..4e90bf079
 --- /dev/null
 +++ b/src/p2p/onion_ticket.cpp
 @@ -0,0 +1,382 @@
@@ -3266,7 +3630,7 @@ index 000000000..685abd50e
 +    crypto::hash aux_root;
 +    const std::uint32_t slot = cryptonote::get_aux_slot(c.id == crypto::null_hash ? chain_id(c.genesis) : c.id, nonce, chains);
 +    if (!root_from_branch(l, t.aux_branch, slot, chains, aux_root) || aux_root != mm_root)
-+      return fail("this relay key was not mined for");
++      return fail("this relay was not mined for");
 +
 +    // that tree is in the coinbase, and the coinbase is in the block
 +    sponge s;
@@ -3293,16 +3657,18 @@ index 000000000..685abd50e
 +}
 diff --git a/src/p2p/onion_ticket.h b/src/p2p/onion_ticket.h
 new file mode 100644
-index 000000000..4fde0bca6
+index 000000000..f3d5ed95f
 --- /dev/null
 +++ b/src/p2p/onion_ticket.h
-@@ -0,0 +1,100 @@
-+//! \file Relay tickets: proof that mining was done for one relay key. Prototype for simulations.
+@@ -0,0 +1,102 @@
++//! \file Relay tickets: proof that mining was done for one relay. Prototype for simulations.
 +//!
-+//! Follows the design of sech1's "PoW-Admitted Zero-Fee Transactions for P2Pool" (sections 8 and 11), with a relay key
-+//! in place of the transaction. A miner merge-mines a leaf that names the relay key. The ticket proves that the leaf is in
++//! Follows the design of sech1's "PoW-Admitted Zero-Fee Transactions for P2Pool" (sections 8 and 11), with a relay's
++//! address in place of the transaction. A miner merge-mines a leaf that names the relay, which can be anyone's. The ticket proves that the leaf is in
 +//! the fixed slot of this chain in the merge-mining tree of a Monero block template, and that the template has enough
-+//! RandomX work. It does not contain the coinbase outputs, so it does not show who mined.
++//! RandomX work. It does not contain the coinbase outputs, but it does not hide the miner's wallet either: the outputs are
++//! public in P2Pool, and only a 32-bit extra nonce is missing to compute the same hash again for every wallet. So a ticket
++//! must not show from which IP address it came.
 +
 +#pragma once
 +
@@ -3313,13 +3679,13 @@ index 000000000..4fde0bca6
 +#include <vector>
 +
 +#include "crypto/hash.h"
-+#include "crypto/x25519.h"
++#include "net/onion_stem.h"
 +
 +namespace nodetool
 +{
 +namespace onion_ticket
 +{
-+  constexpr const std::uint8_t version = 1;
++  constexpr const std::uint8_t version = 2;
 +  constexpr const std::size_t max_branch = 32;
 +  constexpr const std::size_t max_hashing_blob = 128;
 +  constexpr const std::size_t max_suffix = 64;
@@ -3328,7 +3694,7 @@ index 000000000..4fde0bca6
 +  //! What the leaf names. Every field is committed, so a ticket cannot be read in another way.
 +  struct descriptor
 +  {
-+    crypto::x25519_pubkey relay;
++    net::onion_stem::address relay; //!< not its key, which is new every day
 +    crypto::hash salt;    //!< new for every job, so the leaf cannot be matched to a published P2Pool share
 +    std::uint64_t height; //!< of the block being mined
 +    crypto::hash parent;  //!< block at `height - 1`
@@ -3398,7 +3764,7 @@ index 000000000..4fde0bca6
 +}
 +}
 diff --git a/src/p2p/p2p_protocol_defs.h b/src/p2p/p2p_protocol_defs.h
-index cc0c6cf5b..aa923f8c1 100644
+index cc0c6cf5b..0b7eb6c8b 100644
 --- a/src/p2p/p2p_protocol_defs.h
 +++ b/src/p2p/p2p_protocol_defs.h
 @@ -154,6 +154,7 @@ namespace nodetool
@@ -3443,25 +3809,25 @@ index cc0c6cf5b..aa923f8c1 100644
 +    typedef epee::misc_utils::struct_init<response_t> response;
 +  };
 +
-+  //! Asks the last relay of a decoy whether it arrived. This is how a node finds first hops that drop packets.
++  //! Asks the last relay of a decoy whether it arrived. It has to show the receipt, or it could say yes to anything. This is how a node finds first hops that drop packets.
 +  struct COMMAND_ONION_RECEIPT
 +  {
 +    const static int ID = P2P_COMMANDS_POOL_BASE + 10;
 +
 +    struct request_t
 +    {
-+      std::string receipt;
++      std::string id; //!< `onion_relay::receipt_id`
 +      BEGIN_KV_SERIALIZE_MAP()
-+        KV_SERIALIZE(receipt)
++        KV_SERIALIZE(id)
 +      END_KV_SERIALIZE_MAP()
 +    };
 +    typedef epee::misc_utils::struct_init<request_t> request;
 +
 +    struct response_t
 +    {
-+      bool arrived;
++      std::string receipt; //!< empty if it did not arrive
 +      BEGIN_KV_SERIALIZE_MAP()
-+        KV_SERIALIZE(arrived)
++        KV_SERIALIZE(receipt)
 +      END_KV_SERIALIZE_MAP()
 +    };
 +    typedef epee::misc_utils::struct_init<response_t> response;
@@ -3539,10 +3905,10 @@ index cc0c6cf5b..aa923f8c1 100644
    /*                                                                      */
    /************************************************************************/
 diff --git a/src/rpc/core_rpc_server.cpp b/src/rpc/core_rpc_server.cpp
-index c58fb7969..135dd564b 100644
+index c58fb7969..3b228d9c5 100644
 --- a/src/rpc/core_rpc_server.cpp
 +++ b/src/rpc/core_rpc_server.cpp
-@@ -1748,6 +1748,65 @@ namespace cryptonote
+@@ -1748,6 +1748,71 @@ namespace cryptonote
      return true;
    }
    //------------------------------------------------------------------------------------------------------------------------------
@@ -3580,6 +3946,12 @@ index c58fb7969..135dd564b 100644
 +    crypto::hash aux = current;
 +    uint64_t difficulty = 0;
 +    onion->aux_job(parent, req.height, current, aux, difficulty); // the same aux_hash means no new job
++    if (!difficulty)
++    {
++      error_resp.code = CORE_RPC_ERROR_CODE_INTERNAL_ERROR;
++      error_resp.message = "No relay to mine for yet (--onion-mine-for, or wait for the tests)";
++      return false;
++    }
 +    res.aux_blob = "00";
 +    res.aux_diff = difficulty;
 +    res.aux_hash = epee::string_tools::pod_to_hex(aux);
@@ -3907,10 +4279,10 @@ index 4a4ac2f38..c7f34047f 100644
      using lock_t = std::mutex;
 diff --git a/tests/unit_tests/onion_stem.cpp b/tests/unit_tests/onion_stem.cpp
 new file mode 100644
-index 000000000..7dfb5cab5
+index 000000000..8ff2acd41
 --- /dev/null
 +++ b/tests/unit_tests/onion_stem.cpp
-@@ -0,0 +1,996 @@
+@@ -0,0 +1,1221 @@
 +#include <gtest/gtest.h>
 +
 +#include <atomic>
@@ -3918,6 +4290,7 @@ index 000000000..7dfb5cab5
 +#include <map>
 +#include <set>
 +#include <memory>
++#include <numeric>
 +#include <boost/filesystem.hpp>
 +#include <boost/thread/thread.hpp>
 +
@@ -3972,6 +4345,7 @@ index 000000000..7dfb5cab5
 +    std::vector<std::unique_ptr<nodetool::onion_relay>> nodes;
 +    std::map<address, unsigned> index;
 +    std::vector<std::atomic<unsigned>> delivered;
++    std::set<unsigned> blockers;      // take packets from everyone, but only pass them on to each other
 +    std::atomic<bool> drop{false};
 +    std::atomic<unsigned> dropper{0}; // drops all it gets, 0 for none
 +    std::atomic<unsigned> entry{1}, replaced{0};
@@ -3980,8 +4354,8 @@ index 000000000..7dfb5cab5
 +    std::mutex lock;
 +    std::string exit_tx;
 +
-+    explicit test_network(const unsigned count, nodetool::onion_relay::settings config, const bool entry_without_onion = false)
-+      : delivered(count)
++    explicit test_network(const unsigned count, nodetool::onion_relay::settings config, const bool entry_without_onion = false, std::set<unsigned> blocking = {})
++      : delivered(count), blockers(std::move(blocking))
 +    {
 +      for (unsigned i = 0; i < count; ++i)
 +        index[make_address(i)] = i;
@@ -3993,6 +4367,8 @@ index 000000000..7dfb5cab5
 +          if (stem::get_key_id(nodes[n]->key()) != key)
 +            return false;
 +          ++delivered[n];
++          if (i != 0 && blockers.count(i) != blockers.count(n))
++            return true;
 +          if (!drop && (!dropper || dropper != n))
 +            nodes[n]->on_packet(make_address(i), packet);
 +          return true;
@@ -4005,7 +4381,7 @@ index 000000000..7dfb5cab5
 +        };
 +        call.get_peers = [] { return first_hops(); };
 +        call.has_arrived = [this] (const address& peer, const std::string& receipt) -> boost::optional<bool> {
-+          return nodes[index.at(peer)]->has_receipt(receipt);
++          return nodes[index.at(peer)]->take_receipt(nodetool::onion_relay::receipt_id(receipt)) == receipt;
 +        };
 +        call.is_known_address = [this] (const address& a) { return index.count(a) != 0; };
 +        call.on_exit_tx = [this] (const std::string& tx) {
@@ -4017,6 +4393,7 @@ index 000000000..7dfb5cab5
 +        call.is_public = [this] (const crypto::hash&) { return bool(is_public); };
 +        call.give_up = [this] (const std::string&, const crypto::hash&) { ++given_up; };
 +        call.learn_key = [] (const std::map<address, crypto::x25519_pubkey>&) {};
++        call.check_ticket = [] (const nodetool::onion_ticket::ticket&) { return true; };
 +        nodes.push_back(std::make_unique<nodetool::onion_relay>(call, config));
 +        config.beat_window = config.test_window = std::chrono::milliseconds{0}; // only the sender has beats
 +      }
@@ -4043,6 +4420,23 @@ index 000000000..7dfb5cab5
 +    out.threads = 1;
 +    out.puzzle = 1;
 +    out.packet_interval = std::chrono::milliseconds{1};
++    return out;
++  }
++
++  // Short tests in which these relays passed packets to each other. The first two are own peers.
++  void pass_tests(nodetool::onion_relay& node, const std::vector<unsigned>& relays)
++  {
++    const address a = make_address(relays.at(0)), b = make_address(relays.at(1));
++    node.on_short_test(a, b, b, true);
++    node.on_short_test(b, a, a, true);
++    for (std::size_t i = 2; i < relays.size(); ++i)
++      node.on_short_test(a, make_address(relays[i]), b, true);
++  }
++
++  std::vector<unsigned> from_to(const unsigned first, const unsigned last)
++  {
++    std::vector<unsigned> out(last - first + 1);
++    std::iota(out.begin(), out.end(), first);
 +    return out;
 +  }
 +
@@ -4083,7 +4477,7 @@ index 000000000..7dfb5cab5
 +    EXPECT_EQ("773c702135432fb6", epee::string_tools::buff_to_hex_nodelimer(std::string(id.begin(), id.end())));
 +
 +    std::string receipt;
-+    std::string packet = stem::seal(route, epee::strspan<std::uint8_t>(test.first), test_random, &receipt);
++    std::string packet = stem::seal(epee::to_span(route), epee::strspan<std::uint8_t>(test.first), test_random, &receipt);
 +    EXPECT_EQ(test.second, hash_hex(packet));
 +
 +    for (unsigned i = 0; i < stem::hops; ++i)
@@ -4115,7 +4509,7 @@ index 000000000..7dfb5cab5
 +    }
 +  }
 +  std::array<stem::relay, stem::hops> route{};
-+  EXPECT_TRUE(stem::seal(route, epee::strspan<std::uint8_t>(std::string(stem::max_tx_size + 1, 'z'))).empty());
++  EXPECT_TRUE(stem::seal(epee::to_span(route), epee::strspan<std::uint8_t>(std::string(stem::max_tx_size + 1, 'z'))).empty());
 +}
 +
 +TEST(onion_stem, addresses)
@@ -4250,7 +4644,7 @@ index 000000000..7dfb5cab5
 +{
 +  nodetool::onion_relay relay{{}, {}};
 +  const std::string receipt(stem::receipt_size, 'r');
-+  EXPECT_FALSE(relay.has_receipt(receipt));
++  EXPECT_TRUE(relay.take_receipt(nodetool::onion_relay::receipt_id(receipt)).empty());
 +}
 +
 +namespace
@@ -4279,7 +4673,7 @@ index 000000000..7dfb5cab5
 +      std::array<stem::relay, stem::hops> route;
 +      route.fill({nodetool::onion_relay::pack(make_address(1)), node->key()});
 +      const std::string tx = "tx";
-+      return stem::seal(route, epee::strspan<std::uint8_t>(tx));
++      return stem::seal(epee::to_span(route), epee::strspan<std::uint8_t>(tx));
 +    }
 +  };
 +}
@@ -4325,7 +4719,7 @@ index 000000000..7dfb5cab5
 +  std::array<stem::relay, stem::hops> route;
 +  route.fill({nodetool::onion_relay::pack(make_address(1)), node.key()});
 +  const std::string tx = "tx";
-+  const auto send = [&] (const unsigned from) { node.on_packet(make_address(from), stem::seal(route, epee::strspan<std::uint8_t>(tx))); };
++  const auto send = [&] (const unsigned from) { node.on_packet(make_address(from), stem::seal(epee::to_span(route), epee::strspan<std::uint8_t>(tx))); };
 +  for (unsigned i = 0; i < 50; ++i)
 +    send(2);
 +  for (unsigned i = 0; i < 3; ++i)
@@ -4368,13 +4762,13 @@ index 000000000..7dfb5cab5
 +  };
 +
 +  // too little work in all: every relay can be picked
-+  relay.add_unchecked_work(keys[5].key, 500);
++  relay.add_unchecked_work(make_address(5), 500);
 +  EXPECT_GT(count(true).size(), 35u);
 +
 +  // enough work: only relays with tickets, and none above its share
-+  relay.add_unchecked_work(keys[6].key, 100000);
++  relay.add_unchecked_work(make_address(6), 100000);
 +  for (unsigned i = 10; i < 20; ++i)
-+    relay.add_unchecked_work(keys[i].key, 1000);
++    relay.add_unchecked_work(make_address(i), 1000);
 +  const auto picked = count(true);
 +  for (const auto& p : picked)
 +    EXPECT_TRUE(p.first == 5 || p.first == 6 || (10 <= p.first && p.first < 20)) << p.first;
@@ -4402,14 +4796,8 @@ index 000000000..7dfb5cab5
 +    relay.on_key(make_address(i), keys.back().key);
 +  }
 +  EXPECT_EQ(0u, relay.trusted_camp_size());
-+  for (unsigned r = 0; r < 200; ++r)
-+  {
-+    const unsigned base = r % 2 ? 2 : 22, size = r % 2 ? 20 : 18;
-+    std::vector<crypto::x25519_pubkey> route;
-+    for (unsigned h = 0; h < 4; ++h)
-+      route.push_back(keys[base + crypto::rand_idx(size)].key);
-+    relay.on_route_arrived(route);
-+  }
++  pass_tests(relay, from_to(2, 21));
++  pass_tests(relay, from_to(22, 39));
 +  const auto camp_of = [&] (const bool explore) {
 +    std::set<unsigned> used;
 +    for (unsigned n = 0; n < 500; ++n)
@@ -4433,7 +4821,7 @@ index 000000000..7dfb5cab5
 +
 +  // the other camp shows more work: txs move there
 +  for (unsigned i = 22; i < 40; ++i)
-+    relay.add_unchecked_work(keys[i].key, 1000);
++    relay.add_unchecked_work(make_address(i), 1000);
 +  EXPECT_EQ(18u, relay.trusted_camp_size());
 +  for (const unsigned i : camp_of(false))
 +    EXPECT_TRUE(22 <= i && i < 40) << i;
@@ -4483,6 +4871,7 @@ index 000000000..7dfb5cab5
 +  nodetool::onion_relay::callbacks call{};
 +  call.share_difficulty = [&share] { return share; };
 +  nodetool::onion_relay::settings config{};
++  config.mine_for = {make_address(3)};
 +  nodetool::onion_relay relay{call, config};
 +  crypto::hash aux{};
 +  std::uint64_t difficulty = 0;
@@ -4507,7 +4896,7 @@ index 000000000..7dfb5cab5
 +    route[i].key = keys[i].key;
 +  }
 +  const std::string tx = "tx";
-+  std::string packet = stem::seal(route, epee::strspan<std::uint8_t>(tx), nullptr, nullptr, difficulty);
++  std::string packet = stem::seal(epee::to_span(route), epee::strspan<std::uint8_t>(tx), nullptr, nullptr, difficulty);
 +  for (unsigned i = 0; i < stem::hops; ++i)
 +  {
 +    EXPECT_TRUE(stem::is_paid(keys[i].key, packet, difficulty)) << i;
@@ -4542,7 +4931,7 @@ index 000000000..7dfb5cab5
 +  std::array<stem::relay, stem::hops> route;
 +  route.fill({nodetool::onion_relay::pack(make_address(1)), node.key()});
 +  const std::string tx = "tx";
-+  const auto send = [&] (const std::uint64_t puzzle) { node.on_packet(make_address(2), stem::seal(route, epee::strspan<std::uint8_t>(tx), nullptr, nullptr, puzzle)); };
++  const auto send = [&] (const std::uint64_t puzzle) { node.on_packet(make_address(2), stem::seal(epee::to_span(route), epee::strspan<std::uint8_t>(tx), nullptr, nullptr, puzzle)); };
 +  for (unsigned i = 0; i < 100; ++i)
 +    send(1); // only 11 pass before the relay is half full
 +  for (unsigned i = 0; i < 3; ++i)
@@ -4784,7 +5173,7 @@ index 000000000..7dfb5cab5
 +    const auto key = stem::keypair::make().key;
 +    node.on_key(make_address(i), key);
 +    if ((has_work[nodetool::onion_relay::pack(make_address(i))] = i <= 20))
-+      node.add_unchecked_work(key, 100);
++      node.add_unchecked_work(make_address(i), 100);
 +  }
 +  const address last = make_address(40);
 +  std::array<unsigned, stem::hops> without{}, without_explore{};
@@ -4819,18 +5208,15 @@ index 000000000..7dfb5cab5
 +  until_camp.node->start();
 +  boost::this_thread::sleep_for(boost::chrono::milliseconds{1000});
 +  EXPECT_LE(12u, until_time.sent); // about 20
-+  std::vector<crypto::x25519_pubkey> route;
-+  for (const auto& relay : until_camp.relays)
-+    route.push_back(relay.key);
-+  until_camp.node->on_route_arrived(route);
++  pass_tests(*until_camp.node, from_to(1, 11));
 +  ASSERT_EQ(11u, until_camp.node->trusted_camp_size());
 +  boost::this_thread::sleep_for(boost::chrono::milliseconds{100});
 +  const unsigned camp = until_camp.sent;
 +  boost::this_thread::sleep_for(boost::chrono::milliseconds{1500});
-+  EXPECT_GE(4u, until_camp.sent - camp);
++  EXPECT_GE(5u, until_camp.sent - camp);
 +  const unsigned time = until_time.sent;
 +  boost::this_thread::sleep_for(boost::chrono::milliseconds{2000});
-+  EXPECT_GE(4u, until_time.sent - time);
++  EXPECT_GE(6u, until_time.sent - time);
 +}
 +
 +TEST(onion_stem, first_hop_that_drops_is_replaced_once_there_is_a_camp)
@@ -4840,11 +5226,8 @@ index 000000000..7dfb5cab5
 +  config.min_camp = 8;
 +  const auto run = [&] (const bool camp, const int arrives) {
 +    lonely_node net{config};
-+    std::vector<crypto::x25519_pubkey> route;
-+    for (unsigned i = 3; i < net.relays.size(); ++i) // relays 1 (the first hop), 2 and 3 are not in the camp
-+      route.push_back(net.relays[i].key);
 +    if (camp)
-+      net.node->on_route_arrived(route);
++      pass_tests(*net.node, from_to(4, 11)); // not relays 1 (the first hop), 2 and 3
 +    net.arrives = arrives;
 +    net.node->start();
 +    boost::this_thread::sleep_for(boost::chrono::milliseconds{1500}); // about 70 beats
@@ -4873,7 +5256,7 @@ index 000000000..7dfb5cab5
 +    keys.push_back(stem::keypair::make());
 +    relay.on_key(make_address(i), keys.back().key);
 +  }
-+  relay.add_unchecked_work(keys[6].key, 1000000000000);
++  relay.add_unchecked_work(make_address(6), 1000000000000);
 +  unsigned picked = 0;
 +  for (unsigned n = 0; n < 1000; ++n)
 +  {
@@ -4893,11 +5276,8 @@ index 000000000..7dfb5cab5
 +  config.tries = 1000;
 +  const auto run = [&] (const bool camp) {
 +    lonely_node net{config}; // decoys get no answer here, so only the tx counts
-+    std::vector<crypto::x25519_pubkey> route;
-+    for (unsigned i = 3; i < net.relays.size(); ++i)
-+      route.push_back(net.relays[i].key);
 +    if (camp)
-+      net.node->on_route_arrived(route);
++      pass_tests(*net.node, from_to(4, 11));
 +    net.node->start();
 +    EXPECT_TRUE(net.node->send(std::string(3000, 't'), crypto::hash{{1}}));
 +    const bool replaced = wait_for([&] { const std::lock_guard<std::mutex> guard{net.lock}; return !net.replaced_by.empty(); });
@@ -4907,17 +5287,235 @@ index 000000000..7dfb5cab5
 +  EXPECT_TRUE(run(true));
 +  EXPECT_FALSE(run(false));
 +}
++
++TEST(onion_stem, short_packets)
++{
++  for (std::size_t count = 1; count <= stem::hops; ++count)
++  {
++    std::vector<stem::keypair> keys;
++    std::vector<stem::relay> route;
++    for (unsigned i = 0; i < count; ++i)
++    {
++      keys.push_back(stem::keypair::make());
++      route.push_back({nodetool::onion_relay::pack(make_address(i)), keys.back().key});
++    }
++    std::string receipt, packet = stem::seal(epee::to_span(route), {}, nullptr, &receipt);
++    for (std::size_t i = 0; i < count; ++i)
++    {
++      ASSERT_EQ(stem::packet_size, packet.size());
++      stem::opened opened;
++      ASSERT_TRUE(stem::open(keys[i], packet, opened)) << count << " relays, at " << i;
++      ASSERT_EQ(i + 1 < count ? stem::type::relay : stem::type::decoy, opened.kind);
++      packet = opened.data;
++    }
++    EXPECT_EQ(receipt, packet);
++  }
++  EXPECT_TRUE(stem::seal({}, {}).empty());
++}
++
++TEST(onion_stem, camp_needs_a_clear_lead)
++{
++  // 60 relays, own peers 1 and 2
++  nodetool::onion_relay relay{{}, {}};
++  for (unsigned i = 1; i <= 60; ++i)
++    relay.on_key(make_address(i), stem::keypair::make().key);
++  const auto refuse = [&] (const unsigned first, const unsigned last) {
++    for (unsigned i = first; i <= last; ++i)
++      relay.on_short_test(make_address(1), make_address(i), make_address(2), false);
++  };
++  pass_tests(relay, from_to(1, 19));
++  EXPECT_EQ(0u, relay.trusted_camp_size()); // too few
++  pass_tests(relay, from_to(1, 22));
++  EXPECT_EQ(22u, relay.trusted_camp_size());
++  refuse(40, 51); // 22 to 12
++  EXPECT_EQ(0u, relay.trusted_camp_size());
++  pass_tests(relay, from_to(1, 30)); // 30 to 12
++  EXPECT_EQ(30u, relay.trusted_camp_size());
++  refuse(31, 58); // 30 to 28, that is 58 of 60: nearly all were tried
++  EXPECT_EQ(30u, relay.trusted_camp_size());
++  refuse(29, 30); // 28 to 30: the smaller camp, never
++  EXPECT_EQ(0u, relay.trusted_camp_size());
++
++  // one way only: a peer that takes packets but passes none on
++  nodetool::onion_relay other{{}, {}};
++  for (unsigned i = 1; i <= 60; ++i)
++    other.on_key(make_address(i), stem::keypair::make().key);
++  other.on_short_test(make_address(1), make_address(2), make_address(2), true);
++  for (unsigned i = 3; i <= 40; ++i)
++    other.on_short_test(make_address(1), make_address(i), make_address(2), true);
++  EXPECT_EQ(0u, other.trusted_camp_size());
++}
++
++TEST(onion_stem, finds_relays_that_work_between_blocking_spies)
++{
++  auto config = fast();
++  config.beat_window = std::chrono::milliseconds{0};
++  config.relay_delay = std::chrono::milliseconds{1};
++  config.test_window = std::chrono::hours{1};
++  config.start_test_window = std::chrono::milliseconds{5};
++  config.short_test_wait = std::chrono::milliseconds{100};
++  config.min_camp = 10;
++  // 16 of 40 relays are spies, also 4 of the 8 own peers and the first hop
++  std::set<unsigned> spies;
++  for (unsigned i = 1; i <= 31; i += 2)
++    spies.insert(i);
++  test_network net{41, config, false, spies};
++  ASSERT_TRUE(wait_for([&] { return net.nodes[0]->trusted_camp_size() != 0; }));
++  for (unsigned n = 0; n < 50; ++n)
++  {
++    const auto route = net.nodes[0]->make_route(make_address(2));
++    ASSERT_TRUE(bool(route));
++    for (const auto& relay : *route)
++      EXPECT_FALSE(spies.count(net.index.at(*nodetool::onion_relay::unpack(relay.where))));
++  }
++}
++
++TEST(onion_stem, test_results_survive_a_restart_and_new_keys)
++{
++  const auto file = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path();
++  auto config = fast();
++  config.min_camp = 8;
++  config.beat_window = std::chrono::milliseconds{0};
++  config.tests_file = file.string();
++  {
++    lonely_node before{config};
++    before.node->start();
++    pass_tests(*before.node, from_to(1, 10));
++    before.node->on_short_test(make_address(1), make_address(11), make_address(2), false);
++    EXPECT_EQ(10u, before.node->trusted_camp_size());
++  }
++  lonely_node after{config}; // the relays have other keys now
++  EXPECT_EQ(0u, after.node->trusted_camp_size());
++  after.node->start();
++  EXPECT_EQ(10u, after.node->trusted_camp_size());
++  after.node->stop();
++  boost::filesystem::remove(file);
++}
++
++namespace
++{
++  nodetool::onion_ticket::ticket ticket_for(const unsigned relay, const unsigned number)
++  {
++    nodetool::onion_ticket::ticket out{};
++    out.what.relay = nodetool::onion_relay::pack(make_address(relay));
++    out.what.difficulty = 100;
++    out.hashing_blob = std::to_string(relay) + "/" + std::to_string(number);
++    out.suffix = "x";
++    return out;
++  }
++}
++
++TEST(onion_stem, miner_picks_relays_in_order_until_they_are_full)
++{
++  auto config = fast();
++  config.mine_for = {make_address(3), make_address(90)}; // the second one is not known to this node
++  config.min_camp = 10;
++  config.tickets_per_relay = 4;
++  nodetool::onion_relay node{{}, config};
++  for (unsigned i = 1; i <= 40; ++i)
++    node.on_key(make_address(i), stem::keypair::make().key);
++  const auto fill = [&] (const unsigned relay) {
++    for (unsigned n = 0; n < config.tickets_per_relay; ++n)
++    {
++      EXPECT_EQ(make_address(relay), node.pick_ticket_relay().get());
++      EXPECT_TRUE(node.add_own_ticket(ticket_for(relay, n), crypto::hash{{1}}));
++    }
++  };
++  fill(3);
++  fill(90);
++  EXPECT_FALSE(bool(node.pick_ticket_relay())); // no tests yet, so any other relay could be a spy
++
++  // now random ones that passed tests and are not full
++  pass_tests(node, from_to(1, 30));
++  for (unsigned n = 0; n < config.tickets_per_relay; ++n)
++    node.add_own_ticket(ticket_for(7, n), crypto::hash{{1}});
++  std::set<address> picked;
++  for (unsigned n = 0; n < 2000; ++n)
++    picked.insert(node.pick_ticket_relay().get());
++  EXPECT_EQ(28u, picked.size());
++  EXPECT_FALSE(picked.count(make_address(3)));
++  EXPECT_FALSE(picked.count(make_address(7)));
++  EXPECT_FALSE(picked.count(make_address(35)));
++}
++
++TEST(onion_stem, own_ticket_leaves_through_a_route)
++{
++  auto config = fast();
++  config.min_camp = 0;
++  config.own_ticket_wait = std::chrono::milliseconds{0};
++  test_network net{12, config};
++  const auto t = ticket_for(5, 1);
++  const std::string blob = nodetool::onion_ticket::to_blob(t);
++  ASSERT_TRUE(net.nodes[0]->add_own_ticket(t, crypto::hash{{1}}));
++  EXPECT_TRUE(net.nodes[0]->get_tickets().empty()); // showing it first would name the miner
++  EXPECT_EQ(0u, net.nodes[0]->work(make_address(5)));
++
++  const auto holders = [&] {
++    unsigned out = 0;
++    for (unsigned i = 1; i < net.nodes.size(); ++i)
++    {
++      const auto all = net.nodes[i]->get_tickets();
++      out += std::count(all.begin(), all.end(), blob);
++    }
++    return out;
++  };
++  ASSERT_TRUE(wait_for([&] { return holders() != 0; }));
++  EXPECT_EQ(0u, net.exits); // it is no tx
++  EXPECT_TRUE(net.nodes[0]->get_tickets().empty());
++
++  // it came back from a peer, so this node can show it like any other
++  auto fake = t;
++  fake.what.height = 5;
++  EXPECT_FALSE(net.nodes[0]->add_ticket(nodetool::onion_ticket::to_blob(fake)));
++  EXPECT_TRUE(net.nodes[0]->get_tickets().empty());
++  EXPECT_FALSE(net.nodes[0]->add_ticket(blob));
++  EXPECT_EQ(std::vector<std::string>{blob}, net.nodes[0]->get_tickets());
++  EXPECT_EQ(100u, net.nodes[0]->work(make_address(5)));
++}
++
++TEST(onion_stem, own_ticket_waits_for_trusted_relays)
++{
++  auto config = fast();
++  config.min_camp = 20; // never reached here
++  config.own_ticket_wait = std::chrono::milliseconds{0};
++  test_network net{12, config};
++  ASSERT_TRUE(net.nodes[0]->add_own_ticket(ticket_for(5, 1), crypto::hash{{1}}));
++  boost::this_thread::sleep_for(boost::chrono::milliseconds{500});
++  for (const auto& node : net.nodes)
++    EXPECT_TRUE(node->get_tickets().empty());
++}
++
++TEST(onion_stem, bad_copy_does_not_block_a_ticket)
++{
++  unsigned checks = 0;
++  nodetool::onion_relay::callbacks call{};
++  call.check_ticket = [&checks] (const nodetool::onion_ticket::ticket& t) { ++checks; return t.what.height == 0; };
++  nodetool::onion_relay node{call, fast()};
++  const auto good = ticket_for(5, 1);
++  auto bad = good;
++  bad.what.height = 5;
++  EXPECT_FALSE(node.add_ticket(nodetool::onion_ticket::to_blob(bad)));
++  EXPECT_FALSE(node.add_ticket(nodetool::onion_ticket::to_blob(bad)));
++  EXPECT_EQ(1u, checks);
++  EXPECT_TRUE(node.add_ticket(nodetool::onion_ticket::to_blob(good)));
++  EXPECT_FALSE(node.add_ticket(nodetool::onion_ticket::to_blob(good)));
++  bad.what.height = 6;
++  EXPECT_FALSE(node.add_ticket(nodetool::onion_ticket::to_blob(bad))); // this work is known
++  EXPECT_EQ(2u, checks);
++  EXPECT_EQ(100u, node.work(make_address(5)));
++}
 diff --git a/tests/unit_tests/onion_ticket.cpp b/tests/unit_tests/onion_ticket.cpp
 new file mode 100644
-index 000000000..80f9ca0db
+index 000000000..5e7f1fb92
 --- /dev/null
 +++ b/tests/unit_tests/onion_ticket.cpp
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,231 @@
 +#include <gtest/gtest.h>
 +
 +#include <cstring>
 +
 +#include "crypto/crypto.h"
++#include "crypto/x25519.h"
 +#include "crypto/hash.h"
 +#include "cryptonote_basic/merge_mining.h"
 +#include "common/varint.h"
@@ -4950,6 +5548,7 @@ index 000000000..80f9ca0db
 +    return out;
 +  }
 +
++  //! These tickets named a relay by its key.
 +  crypto::hash old_leaf(const crypto::x25519_pubkey& relay, const crypto::hash& salt)
 +  {
 +    std::string data{"onion relay ticket v1"};
@@ -4972,7 +5571,7 @@ index 000000000..80f9ca0db
 +    setup out{};
 +    const std::string blob = bytes(m.blob);
 +    ticket::descriptor what{};
-+    what.relay = pod<crypto::x25519_pubkey>(m.relay);
++    what.relay[0] = 1; // not part of the old leaf
 +    what.salt = pod<crypto::hash>(m.salt);
 +    what.height = 1;
 +    std::memcpy(what.parent.data, blob.data() + 7, 32); // after the two versions and the five-byte timestamp
@@ -4982,7 +5581,7 @@ index 000000000..80f9ca0db
 +    out.c.recent = [seed] (const crypto::hash&, std::uint64_t, crypto::hash& s) { s = seed; return true; };
 +    out.c.min_difficulty = 1000;
 +    out.c.id = old_id;
-+    out.leaf = old_leaf(what.relay, what.salt);
++    out.leaf = old_leaf(pod<crypto::x25519_pubkey>(m.relay), what.salt);
 +    return out;
 +  }
 +}
@@ -5074,10 +5673,10 @@ index 000000000..80f9ca0db
 +{
 +  const setup s = load(real[0]);
 +
-+  // claimed for another relay key
++  // claimed for another relay
 +  crypto::x25519_pubkey other{};
 +  other.data[0] = 1;
-+  EXPECT_STREQ("this relay key was not mined for", ticket::check_leaf(s.t, old_leaf(other, s.t.what.salt), s.c).why);
++  EXPECT_STREQ("this relay was not mined for", ticket::check_leaf(s.t, old_leaf(other, s.t.what.salt), s.c).why);
 +
 +  // another nonce
 +  ticket::ticket t = s.t;
@@ -5117,7 +5716,7 @@ index 000000000..80f9ca0db
 +  for (std::uint32_t i = 0; i < chains; ++i)
 +  {
 +    ticket::descriptor d{};
-+    d.relay.data[0] = i;
++    d.relay[0] = i;
 +    d.difficulty = 1;
 +    mine[i] = leaves[i] = ticket::leaf(genesis, d);
 +  }
@@ -5131,7 +5730,7 @@ index 000000000..80f9ca0db
 +  for (std::uint32_t i = 0; i < chains; ++i)
 +  {
 +    ticket::ticket t{};
-+    t.what.relay.data[0] = i;
++    t.what.relay[0] = i;
 +    t.what.difficulty = 1;
 +    t.hashing_blob = std::string(3, '\1') + std::string(32 + 4 + 32, '\0') + '\1';
 +    t.suffix = suffix;
@@ -5139,6 +5738,6 @@ index 000000000..80f9ca0db
 +    ticket::chain c{genesis, [] (const crypto::hash&, std::uint64_t, crypto::hash&) { return true; }, 1};
 +    const auto r = ticket::check(t, c);
 +    // the leaf in the slot gets past this check and fails later, because this block is made up
-+    EXPECT_STREQ(i == slot ? "coinbase not in the block" : "this relay key was not mined for", r.why) << i;
++    EXPECT_STREQ(i == slot ? "coinbase not in the block" : "this relay was not mined for", r.why) << i;
 +  }
 +}

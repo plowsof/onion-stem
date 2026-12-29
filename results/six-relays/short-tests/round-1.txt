@@ -1,0 +1,32 @@
+old35: 44 honest nodes, 12 of 39 open relays are spies, end 31 min
+  min 10: trusts a camp  26, mostly spies  0, any spy in it  0
+  min 15: trusts a camp  41, mostly spies  0, any spy in it  0
+  min 20: trusts a camp  44, mostly spies  0, any spy in it  0
+  min 25: trusts a camp  44, mostly spies  0, any spy in it  0
+  min 30: trusts a camp  44, mostly spies  0, any spy in it  0
+  txs 84 public 84 | sent 10+ min before the end 36: public in 10 min 36, by onion 36, named 1, wait 86 s {}
+new35: 44 honest nodes, 12 of 39 open relays are spies, end 31 min
+  min 10: trusts a camp   4, mostly spies  0, any spy in it  0
+  min 15: trusts a camp  28, mostly spies  0, any spy in it  0
+  min 20: trusts a camp  35, mostly spies  0, any spy in it  0
+  min 25: trusts a camp  41, mostly spies  0, any spy in it  0
+  min 30: trusts a camp  43, mostly spies  0, any spy in it  0
+  txs 84 public 82 | sent 10+ min before the end 36: public in 10 min 33, by onion 34, named 1, wait 105 s {'pair,1': 1906, 'pair,0': 748, 'relay,1': 709, 'relay,0': 463}
+old49: 34 honest nodes, 22 of 44 open relays are spies, end 41 min
+  min 10: trusts a camp   5, mostly spies  0, any spy in it  0
+  min 15: trusts a camp   6, mostly spies  0, any spy in it  0
+  min 20: trusts a camp  14, mostly spies  1, any spy in it  2
+  min 25: trusts a camp  15, mostly spies  1, any spy in it  2
+  min 30: trusts a camp  17, mostly spies  1, any spy in it  2
+  min 35: trusts a camp  19, mostly spies  1, any spy in it  2
+  min 40: trusts a camp  21, mostly spies  1, any spy in it  2
+  txs 84 public 49 | sent 10+ min before the end 36: public in 10 min 15, by onion 18, named 8, wait 799 s {}
+new49: 34 honest nodes, 22 of 44 open relays are spies, end 41 min
+  min 10: trusts a camp   2, mostly spies  0, any spy in it  0
+  min 15: trusts a camp   3, mostly spies  0, any spy in it  0
+  min 20: trusts a camp   0, mostly spies  0, any spy in it  0
+  min 25: trusts a camp   0, mostly spies  0, any spy in it  0
+  min 30: trusts a camp   1, mostly spies  0, any spy in it  0
+  min 35: trusts a camp   0, mostly spies  0, any spy in it  0
+  min 40: trusts a camp   0, mostly spies  0, any spy in it  0
+  txs 84 public 13 | sent 10+ min before the end 36: public in 10 min 5, by onion 5, named 1, wait 1000000000 s {'pair,1': 2301, 'pair,0': 1970, 'relay,0': 1744, 'relay,1': 1219}
