@@ -145,7 +145,7 @@ The next packet is the next `A`, the next `tag` and the next body. Every packet 
 
 **Building a packet.** The sender works from the exit back to the entry. The bytes that relays will append are known in advance, so each `tag` can cover them. This is Sphinx's filler technique. `onion.py` has the details.
 
-**Differences from Sphinx**
+**Differences from Sphinx.** The format is based on Sphinx. With these changes its security proof does not simply carry over, and nobody outside has reviewed them.
 
 - Every hop has a fresh one-time key inside the encrypted header, so no key blinding is needed. This costs 32 bytes per hop.
 - Every `tag` covers the whole packet, including the payload. A spy cannot damage a packet at the entry and recognise it at the exit, because the next honest relay drops it. Sphinx cannot do this because it supports replies. This protocol has none.
@@ -549,7 +549,7 @@ The later relays can still only be upgraded nodes, so the onion hides less while
 ## References
 
 - G. Fanti et al., [Dandelion++: Lightweight Cryptocurrency Networking with Formal Anonymity Guarantees](https://arxiv.org/abs/1805.11060), 2018
-- G. Danezis and I. Goldberg, Sphinx: A Compact and Provably Secure Mix Format, 2009
+- G. Danezis and I. Goldberg, [Sphinx: A Compact and Provably Secure Mix Format](https://cypherpunks.ca/~iang/pubs/Sphinx_Oakland09.pdf), 2009
 - N. Borisov et al., Denial of Service or Denial of Security?, 2007 (dropping packets to improve the odds of linking)
 - A. Piotrowska et al., The Loopix Anonymity System, 2017
 - P. K. Sharma, D. Gosain and C. Diaz, [On the Anonymity of Peer-To-Peer Network Anonymity Schemes Used by Cryptocurrencies](https://arxiv.org/abs/2201.11860), NDSS 2023

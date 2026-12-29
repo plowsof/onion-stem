@@ -73,6 +73,12 @@ A relay cannot check a transaction that it cannot read, so spam must cost someth
 
 **It is in the prototype.** Relays check the puzzles only when they are busy. A spam attack has not been simulated.
 
+## What this builds on
+
+The packet format is based on [Sphinx](https://cypherpunks.ca/~iang/pubs/Sphinx_Oakland09.pdf) by George Danezis and Ian Goldberg (2009). Lightning uses a format derived from Sphinx for its payments too ([lightning-onion](https://github.com/lightningnetwork/lightning-onion)). We share no code with it. [What we learned from Lightning](docs/proposal.md#66-lessons-from-lightning)
+
+We [changed some parts](docs/proposal.md#44-packet-format), so Sphinx's security proof does not simply carry over. Our version has not been reviewed by anyone outside.
+
 ## What does not work yet
 
 **The rule we want to meet: spies must never name you more often than with plain Dandelion++, whatever they do.** We have not shown that for every attack yet.
