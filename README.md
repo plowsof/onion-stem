@@ -3,6 +3,8 @@
 **Hide who sent a transaction from the very first node that sees it.** An onion-encrypted start in front of Dandelion++, using only Monero nodes and normal internet connections. No Tor, no I2P, no hard fork.
 
 > **Draft and prototype. Do not use it with real money.** It runs in simulations only.
+>
+> **A newer version has six relays, P2Pool tickets and HashWX puzzles: [docs/six-relays.md](docs/six-relays.md).** This page and the proposal still describe the older one with four relays.
 
 ![A transaction's way through four relays](images/journey.gif)
 
@@ -70,6 +72,7 @@ Not tested yet:
 |---|---|
 | [docs/proposal.md](docs/proposal.md) | The full design and analysis |
 | [docs/simulations.md](docs/simulations.md) | Every simulation: why we ran it and what came out, also the bad news |
+| [docs/six-relays.md](docs/six-relays.md) | The newer version, with results so far |
 | [patches/](patches) | The `monerod` prototype |
 | [sims/](sims) and [results/](results) | Scripts and numbers |
 

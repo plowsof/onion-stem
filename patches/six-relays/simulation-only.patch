@@ -1,0 +1,420 @@
+diff --git a/src/crypto/rx-slow-hash.c b/src/crypto/rx-slow-hash.c
+--- a/src/crypto/rx-slow-hash.c
++++ b/src/crypto/rx-slow-hash.c
+@@ -385,7 +385,16 @@
+   CTHR_THREAD_RETURN;
+ }
+ 
++// Simulation only: SIM_FAKE_POW replaces RandomX with a cheap hash, so its 256 MB cache is never built.
++// Every node of a network must use it, and only with a fixed difficulty of 1.
++static int sim_fake_pow(void) {
++  static int on = -1;
++  if (on < 0) on = getenv("SIM_FAKE_POW") != NULL;
++  return on;
++}
++
+ void rx_set_main_seedhash(const char *seedhash, size_t max_dataset_init_threads) {
++  if (sim_fake_pow()) return;
+   // Early out if seedhash didn't change
+   if (is_main(seedhash)) {
+     return;
+@@ -406,6 +415,10 @@
+ }
+ 
+ void rx_slow_hash(const char *seedhash, const void *data, size_t length, char *result_hash) {
++  if (sim_fake_pow()) {
++    cn_fast_hash(data, length, result_hash);
++    return;
++  }
+   const randomx_flags flags = enabled_flags() & ~disabled_flags();
+   int success = 0;
+ 
+diff --git a/src/cryptonote_protocol/cryptonote_protocol_handler.inl b/src/cryptonote_protocol/cryptonote_protocol_handler.inl
+--- a/src/cryptonote_protocol/cryptonote_protocol_handler.inl
++++ b/src/cryptonote_protocol/cryptonote_protocol_handler.inl
+@@ -955,6 +955,7 @@
+         continue;
+       }
+       missing_tx_hashes.push_back(tx_hash);
++      MCINFO("simtx", context << "SIMTX ann " << tx_hash << " " << context.m_connection_id);
+     }
+ 
+     // Queue missing hashes and request them when the connection is ready.
+@@ -1040,6 +1041,8 @@
+       return 1;
+     }
+ 
++    if (arg.nonce)
++      MCINFO("simtx", context << "SIMTX rep " << context.m_connection_id << " " << arg.nonce << " " << arg.txs.size());
+     const bool processing = m_request_manager.start_processing_txs(context.m_connection_id, arg.nonce, arg.txs.size());
+     bool req_removed = false;
+     epee::unique_scope_guard finish_processing = [&] {
+@@ -1098,6 +1101,14 @@
+         break;
+       }
+       MLOG_P2P_MESSAGE("Including tx " << tx_hash);
++      if (tx_relay == relay_method::stem)
++      {
++        MCINFO("simtx", context << "SIMTX stem " << tx_hash << " " << context.m_connection_id);
++#ifdef SIM_TX_SPY
++        // Simulation only: do not pass it on, and watch who announces it later.
++        continue;
++#endif
++      }
+ 
+       tx_verification_context tvc{};
+       const bool accepted = m_core.handle_incoming_tx(tx_blob, tx, tx_hash, tvc, tx_relay, true);
+@@ -1144,6 +1155,8 @@
+     }
+     if (!fluff_txs.empty())
+     {
++      for (const auto &tx_hash : fluff_hashes)
++        MCINFO("simtx", context << "SIMTX pub " << tx_hash << " " << context.m_connection_id);
+       //TODO: add announce usage here
+       arg.dandelionpp_fluff = true;
+       arg.txs = std::move(fluff_txs);
+@@ -2000,6 +2013,8 @@
+     req.n = tx_req.nonce;
+     req.t = std::move(tx_hashes);
+     MLOG_P2P_MESSAGE("Requesting " << req.t.size() << " transactions via NOTIFY_REQUEST_TX_POOL_TXS (nonce=" << req.n << ")");
++    for (const auto &tx_hash : req.t)
++      MCINFO("simtx", context << "SIMTX req " << tx_hash << " " << context.m_connection_id << " " << req.n);
+     post_notify<NOTIFY_REQUEST_TX_POOL_TXS>(req, context);
+   }
+   //-----------------------------------------------------------------------------------------------------------------------
+@@ -3384,6 +3399,7 @@
+   template<class t_core>
+   void t_cryptonote_protocol_handler<t_core>::on_connection_close(cryptonote_connection_context &context)
+   {
++    MCINFO("simtx", context << "SIMTX close " << context.m_connection_id);
+     const auto is_public_peer = [](const connection_context& peer) {
+       return peer.handshake_complete() && peer.m_remote_address.get_zone() == epee::net_utils::zone::public_;
+     };
+diff --git a/src/cryptonote_protocol/levin_notify.cpp b/src/cryptonote_protocol/levin_notify.cpp
+--- a/src/cryptonote_protocol/levin_notify.cpp
++++ b/src/cryptonote_protocol/levin_notify.cpp
+@@ -633,7 +633,9 @@
+           core_->on_transactions_relayed(epee::to_span(txs_), relay_method::stem);
+           for (int tries = 2; 0 < tries; tries--)
+           {
+-            const boost::uuids::uuid destination = source_.is_nil() ? get_own_stem(*zone_, core_).second : zone_->map.get_stem(source_);
++            // Simulation only: SIM_NO_FIXED_PEER gives plain Dandelion++, to compare with.
++            static const bool fixed_peer = getenv("SIM_NO_FIXED_PEER") == nullptr;
++            const boost::uuids::uuid destination = source_.is_nil() && fixed_peer ? get_own_stem(*zone_, core_).second : zone_->map.get_stem(source_);
+             if (!destination.is_nil() && make_payload_send_txs(*zone_->p2p, std::vector<blobdata>{txs_}, destination, zone_->pad_txs, false))
+             {
+               /* Source is intentionally omitted in debug log for privacy - a
+diff --git a/src/p2p/net_node.inl b/src/p2p/net_node.inl
+--- a/src/p2p/net_node.inl
++++ b/src/p2p/net_node.inl
+@@ -3610,7 +3610,10 @@
+   int node_server<t_payload_net_handler>::handle_onion_packet(int command, COMMAND_ONION_PACKET::request& arg, COMMAND_ONION_PACKET::response& rsp, p2p_connection_context& context)
+   {
+     if (m_onion && context.m_remote_address.get_zone() == epee::net_utils::zone::public_)
++    {
++      MCINFO("simtx", context << "SIMTX oin <" << epee::to_hex::string(epee::strspan<std::uint8_t>(arg.packet.substr(0, 8))) << ">");
+       m_onion->on_packet(context.m_remote_address, std::move(arg.packet));
++    }
+     return 1;
+   }
+   //-----------------------------------------------------------------------------------
+diff --git a/src/p2p/onion_relay.cpp b/src/p2p/onion_relay.cpp
+--- a/src/p2p/onion_relay.cpp
++++ b/src/p2p/onion_relay.cpp
+@@ -5,6 +5,8 @@
+ #include <boost/asio/steady_timer.hpp>
+ #include <algorithm>
+ #include <cstring>
++#include <cstdio>
++#include <cstdlib>
+ #include <random>
+ 
+ #include "crypto/crypto.h"
+@@ -36,6 +38,60 @@
+       return std::chrono::milliseconds{std::int64_t(std::exponential_distribution<double>{1.0 / average.count()}(random))};
+     }
+ 
++    // Simulation only: enough of the one-time key to follow a packet through the logs.
++    std::string name(const std::string& packet) { return epee::to_hex::string(epee::strspan<std::uint8_t>(packet.substr(0, 8))); }
++
++    /* Simulation only: spies that work together. SIM_ONION_ATTACK="d,f,b" makes this node one of them.
++       d: share it drops as first relay, of the packets that do not go to another spy next
++       f: share it drops of those that come straight from an honest relay, which may be the first one. This frames that relay
++       b: share it drops of all others that it should pass on, except those from a spy to a spy
++       1,1,1 refuses every honest relay, so that the spies form a camp of their own.
++       SIM_TICKETS=N, on every node: this relay has N tickets, and everyone knows that. Real ones need real mining.
++       Both are written into the ID of the key, so that all nodes can read them without any message:
++       1 bit for a spy, 5 bits for the tickets. */
++    const double* attack()
++    {
++      static double rates[3];
++      static const bool on = [] {
++        const char* set = getenv("SIM_ONION_ATTACK");
++        return set && sscanf(set, "%lf,%lf,%lf", rates, rates + 1, rates + 2) == 3;
++      }();
++      return on ? rates : nullptr;
++    }
++    int own_tickets()
++    {
++      static const int n = [] { const char* set = getenv("SIM_TICKETS"); return set ? std::max(0, std::min(16, atoi(set))) : -1; }();
++      return n;
++    }
++    bool is_spy(const stem::key_id& id) { return id[1] & 1; }
++    unsigned tickets(const stem::key_id& id) { return id[1] >> 3; }
++
++    stem::keypair sim_keypair()
++    {
++      for (;;)
++      {
++        const stem::keypair out = stem::keypair::make();
++        const stem::key_id id = stem::get_key_id(out.key);
++        if (is_spy(id) == (attack() != nullptr) && tickets(id) == unsigned(std::max(0, own_tickets())))
++          return out;
++      }
++    }
++
++    //! Simulation only: SIM_ONION_SET="puzzle,min_relays,min_camp,min_tickets" for small networks and without the CPU time of puzzles
++    onion_relay::settings sim_settings(onion_relay::settings config)
++    {
++      unsigned long puzzle = 0, relays = 0, camp = 0, work = 0;
++      const char* set = getenv("SIM_ONION_SET");
++      if (set && sscanf(set, "%lu,%lu,%lu,%lu", &puzzle, &relays, &camp, &work) == 4)
++      {
++        config.puzzle = puzzle;
++        config.min_relays = relays;
++        config.min_camp = camp;
++        config.min_total_work = work * config.ticket_difficulty;
++      }
++      return config;
++    }
++
+     std::string prefix(const stem::address& where, const std::size_t ipv4, const std::size_t ipv6)
+     {
+       static constexpr const std::uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+@@ -45,7 +101,7 @@
+   }
+ 
+   onion_relay::onion_relay(callbacks call, settings config)
+-    : m_call(std::move(call)), m_config(config), m_own(), m_io(), m_threads(), m_stopping(false),
++    : m_call(std::move(call)), m_config(sim_settings(config)), m_own(), m_io(), m_threads(), m_stopping(false),
+       m_lock(), m_keys(), m_pending(), m_queue(), m_seen(), m_seen_order(),
+       m_receipts(), m_receipts_order(), m_lost(), m_next_replace()
+   {
+@@ -84,19 +140,19 @@
+     if (m_own.empty() || now + life < m_own.back().start)
+     {
+       m_own.clear();
+-      m_own.push_back({stem::keypair::make(), now});
++      m_own.push_back({sim_keypair(), now});
+       changed = true;
+     }
+     // the newest key took over too long ago: a fresh one now
+     if (m_own.back().start + life <= now)
+     {
+-      m_own.push_back({stem::keypair::make(), now});
++      m_own.push_back({sim_keypair(), now});
+       changed = true;
+     }
+     // the next one, early enough for tickets
+     if (m_own.back().start <= now && m_own.back().start + life - m_config.key_early.count() <= now)
+     {
+-      m_own.push_back({stem::keypair::make(), m_own.back().start + life});
++      m_own.push_back({sim_keypair(), m_own.back().start + life});
+       changed = true;
+     }
+     // a key stays until `life` after the next one took over
+@@ -366,6 +422,8 @@
+         all.push_back({{pack(known.first), known.second}, double(work), 0});
+       }
+       by_work = !explore && m_config.min_total_work <= total;
++      if (!last)
++        MCINFO("simtx", "SIMTX opick <00> " << (by_work ? "work" : "address") << "," << total / m_config.ticket_difficulty << "," << all.size());
+       if (by_work)
+         for (auto& c : all)
+           c.work = std::min(c.work, m_config.max_share * total);
+@@ -430,7 +488,22 @@
+     return route;
+   }
+ 
+-  void onion_relay::send_through(const address& entry, const std::string& tx)
++  namespace
++  {
++    // Simulation only: what kind of relays the route has, "s" for spies, then the tickets of each
++    void sim_route(const std::array<stem::relay, stem::hops>& route)
++    {
++      std::string out;
++      for (const auto& hop : route)
++      {
++        const auto id = stem::get_key_id(hop.key);
++        out += (out.empty() ? "" : ",") + std::string(is_spy(id) ? "s" : "h") + std::to_string(tickets(id));
++      }
++      MCINFO("simtx", "SIMTX oroute <00> " << out);
++    }
++  }
++
++  void onion_relay::send_through(const address& entry, const std::string& tx, const std::string& what)
+   {
+     const auto route = make_route(entry);
+     if (!route)
+@@ -439,6 +512,11 @@
+       return;
+     }
+     const std::string packet = stem::seal(*route, epee::strspan<std::uint8_t>(tx), nullptr, nullptr, m_config.puzzle);
++    if (!packet.empty())
++    {
++      MCINFO("simtx", "SIMTX osend <" << name(packet) << "> " << what << " " << entry.str());
++      sim_route(*route);
++    }
+     if (packet.empty() || !m_call.deliver(entry, stem::get_key_id(route->front().key), packet))
+       MDEBUG("Could not pass a packet to the first relay");
+     else
+@@ -557,7 +635,7 @@
+ 
+     MDEBUG("Sending " << id << " through an onion route");
+     after(m_config.retry_min + exponential(m_config.retry_extra), [this, id] { check_tx(id); });
+-    send_through(entry, tx);
++    send_through(entry, tx, epee::string_tools::pod_to_hex(id));
+   }
+ 
+   void onion_relay::check_tx(const crypto::hash& id)
+@@ -619,10 +697,12 @@
+     if (!entry_bad)
+     {
+       MDEBUG("No onion route worked for " << id << ", using Dandelion++");
++      MCINFO("simtx", "SIMTX ogiveup <" << id << ">");
+       return m_call.give_up(tx, id);
+     }
+     if (via && m_call.give_up_via && m_call.give_up_via(tx, *via))
+     {
++      MCINFO("simtx", "SIMTX ogivevia <" << id << "> " << via->str());
+       MINFO("No onion route worked for " << id << " and the first hop loses packets, using Dandelion++ through a tested peer");
+       return;
+     }
+@@ -641,7 +721,7 @@
+       MDEBUG("Dropping an onion packet, too many");
+       return;
+     }
+-    boost::asio::post(m_io, [this, packet = std::move(packet)] { open(packet); });
++    boost::asio::post(m_io, [this, packet = std::move(packet), from = from.host_str()] { open(packet, from); });
+   }
+ 
+   bool onion_relay::is_allowed(const std::string& host, const std::string& packet)
+@@ -715,7 +795,7 @@
+     return std::chrono::milliseconds{std::int64_t(std::min<double>(quiet.count(), std::max<double>(m_config.min_relay_delay.count(), wait)))};
+   }
+ 
+-  void onion_relay::open(const std::string& packet)
++  void onion_relay::open(const std::string& packet, const std::string& from)
+   {
+     stem::opened opened;
+     std::vector<stem::keypair> keys;
+@@ -750,11 +830,32 @@
+       }
+     }
+ 
++    if (attack() && opened.kind == stem::type::relay)
++    {
++      boost::optional<bool> spy_before; // none: no known relay, so the packet starts there
++      {
++        const std::lock_guard<std::mutex> lock{m_lock};
++        for (const auto& known : m_keys)
++          if (known.first.host_str() == from)
++            spy_before = is_spy(stem::get_key_id(known.second));
++      }
++      const bool spy_next = is_spy(opened.next_key);
++      const double rate = !spy_before ? (spy_next ? 0 : attack()[0]) : *spy_before ? (spy_next ? 0 : std::max(attack()[0], attack()[2])) : std::max(attack()[1], attack()[2]);
++      crypto::random_device random{};
++      if (std::uniform_real_distribution<double>{}(random) < rate)
++      {
++        MCINFO("simtx", "SIMTX odrop <" << name(packet) << "> " << (!spy_before ? "first" : *spy_before ? "after-spy" : "after-honest"));
++        return;
++      }
++    }
++
+     switch (opened.kind)
+     {
+     case stem::type::relay:
+     {
+       const auto next = unpack(opened.next);
++      if (next)
++        MCINFO("simtx", "SIMTX ofwd <" << name(packet) << "> <" << name(opened.data) << "> " << next->str());
+       if (!next || !m_call.is_known_address(*next))
+       {
+         MDEBUG("Dropping an onion packet for an unknown address");
+@@ -770,11 +871,13 @@
+       break;
+     }
+     case stem::type::exit:
++      MCINFO("simtx", "SIMTX oexit <" << name(packet) << ">");
+       MDEBUG("Exit of an onion route, waiting before Dandelion++");
+       after(exponential(wait_for_load(m_config.exit_delay)), [this, tx = std::move(opened.data)] { m_call.on_exit_tx(tx); });
+       break;
+     case stem::type::decoy:
+     {
++      MCINFO("simtx", "SIMTX odecoy <" << name(packet) << ">");
+       MDEBUG("Got a decoy");
+       const std::lock_guard<std::mutex> lock{m_lock};
+       if (m_receipts.insert(opened.data).second)
+@@ -842,6 +945,7 @@
+       const std::string packet = stem::seal(*route, {}, nullptr, &receipt, m_config.puzzle);
+       if (packet.empty())
+         return;
++      MCINFO("simtx", "SIMTX osend <" << name(packet) << "> " << (explore ? "test" : "decoy") << " " << entry.str());
+       const bool sent = m_call.deliver(entry, stem::get_key_id(route->front().key), packet);
+       if (!sent)
+       {
+@@ -986,6 +1090,15 @@
+     }
+     after(known.size() < m_config.enough_relays ? m_config.learn_interval : 12 * m_config.learn_interval, [this] { learn_loop(); });
+     m_call.learn_key(known);
++    {
++      const std::lock_guard<std::mutex> lock{m_lock};
++      const auto camp = trusted_camp_locked(std::chrono::steady_clock::now());
++      std::size_t spies = 0;
++      for (const auto& k : camp)
++        spies += is_spy(stem::get_key_id(k));
++      if (++m_sim_rounds % 12 == 0)
++        MCINFO("simtx", "SIMTX ocamp <00> " << m_keys.size() << "," << camp.size() << "," << spies);
++    }
+     check_a_key();
+   }
+ 
+@@ -1171,6 +1284,8 @@
+ 
+   std::uint64_t onion_relay::work_locked(const crypto::x25519_pubkey& relay, const std::chrono::steady_clock::time_point now) const
+   {
++    if (0 <= own_tickets())
++      return tickets(stem::get_key_id(relay)) * m_config.ticket_difficulty;
+     const auto found = m_tickets.find(relay);
+     std::uint64_t sum = 0;
+     if (found != m_tickets.end())
+diff --git a/src/p2p/onion_relay.h b/src/p2p/onion_relay.h
+--- a/src/p2p/onion_relay.h
++++ b/src/p2p/onion_relay.h
+@@ -208,7 +208,7 @@
+     };
+ 
+     void after(std::chrono::milliseconds delay, std::function<void()> todo);
+-    void send_through(const address& entry, const std::string& tx);
++    void send_through(const address& entry, const std::string& tx, const std::string& what);
+     void check_tx(const crypto::hash& id);
+     //! Call `todo` at a random moment in every `window`. The moment does not depend on what there is to send.
+     void every(std::chrono::milliseconds window, std::function<void()> todo);
+@@ -216,7 +216,7 @@
+     void beat_tick();
+     void beat_through(const address& entry);
+     void give_up_queued();
+-    void open(const std::string& packet);
++    void open(const std::string& packet, const std::string& from);
+     std::chrono::milliseconds wait_for_load(std::chrono::milliseconds quiet); //!< also counts this packet
+     bool is_allowed(const std::string& host, const std::string& packet); //!< false if `host` sent too many packets, or this relay is too busy
+     void send_test();
+@@ -276,7 +276,7 @@
+     std::chrono::steady_clock::time_point m_fast_until;
+     std::chrono::steady_clock::time_point m_started;
+     std::map<address, std::chrono::steady_clock::time_point> m_bad_keys; //!< until then
+-    std::uint64_t m_tick = 0, m_beat_tick = 0;
++    std::uint64_t m_tick = 0, m_beat_tick = 0, m_sim_rounds = 0;
+     std::deque<std::chrono::steady_clock::time_point> m_load; //!< packets opened in the last `load_window`
+     std::deque<std::pair<std::chrono::steady_clock::time_point, std::vector<crypto::x25519_pubkey>>> m_arrived;
+ 

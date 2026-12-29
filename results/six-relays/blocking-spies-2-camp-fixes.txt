@@ -1,0 +1,23 @@
+=== s6spies-camp
+osend 4045  oexit 51  odecoy 1173  odrop 2784  ogiveup 1  ogivevia 3  
+wheel used:      16 address     131 work 
+hop 1: no tickets 23%, spy 63%
+hop 2: no tickets 10%, spy 4%
+hop 3: no tickets 74%, spy 2%
+hop 4: no tickets 8%, spy 3%
+hop 5: no tickets 10%, spy 6%
+hop 6: no tickets 89%, spy 2%
+camps at the end (known, camp, spies in it):       6 38,19,0;      5 38,18,0;      4 39,17,0;      3 39,20,0;
+spies 12 of 39 | txs 84 public 55 | dropped {'first': 221, 'after-honest': 2247, 'after-spy': 316} | end 1860
+('first relay honest', 'by onion') txs 51 named 1 typical wait 77 s
+('first relay spy', 'plain Dandelion++') txs 4 named 1 typical wait 869 s
+{"run": "s6spies-camp", "txs": 43, "open": 39, "packets": {"oin": 13682, "ofwd": 9674, "osend": 4045, "ocamp": 1605, "odecoy": 1173, "ann": 4105, "req": 3025, "pub": 3032, "stem": 149, "oexit": 51, "odrop": 2784, "opick": 147, "oroute": 147}, "through_onion": 39, "gave_up": 0, "until_announced_s": {"median": 81.8, "p95": 864.4}, "14%": {"nodes": 5, "dpp_rule": 3.1, "onion_rule": 0.6, "onion_sure": 0.0, "onion_sure_but_wrong": 0.0}, "35%": {"nodes": 14, "dpp_rule": 5.6, "onion_rule": 5.2, "onion_sure": 0.0, "onion_sure_but_wrong": 0.0}, "49%": {"nodes": 19, "dpp_rule": 6.0, "onion_rule": 4.9, "onion_sure": 0.0, "onion_sure_but_wrong": 0.0}, "droppers": {"nodes": 12, "dpp_rule": 4.7, "onion_rule": 0.0, "onion_sure": 0.0, "onion_sure_but_wrong": 0.0}}
+s6spies-camp | public/sent by minute {12: '6/6', 16: '16/24', 20: '15/24', 24: '15/24', 28: '3/6'} | {'started with a honest first hop': '44/51', 'started with a spy first hop': '11/33'} | first hops replaced 0
+    user-001 monero-seed-005 -> relay-021 (spy) -> relay-014 -> monero-seed-005
+    user-004 relay-017 (spy) -> relay-016 (spy)
+    user-005 relay-017 (spy) -> user-004 -> relay-018
+    user-006 user-004 -> user-008
+    user-007 monero-seed-003 -> miner-005 -> monero-seed-006
+    user-008 relay-009 (spy)
+    user-009 monero-seed-003 -> relay-017 (spy) -> relay-013 (spy) -> relay-017 (spy)
+    user-010 relay-005 (spy)
